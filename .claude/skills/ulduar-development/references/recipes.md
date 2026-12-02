@@ -2,6 +2,8 @@
 
 Copy-paste utility: pre-change greps, orchestration, the Implementation Decision format and the lessons loop.
 
+Contents (read the section you need): Grep before coding · Orchestration · Implementation Decision format · Lessons loop.
+
 ## Grep before coding
 
 ```bash
@@ -76,7 +78,8 @@ criteria and never the author's reasoning.
    immutable vault, R6 read-only towards consumers, R8 docs, R9 real services in tests, R11 no secrets)
    and what NOT to touch (⚑ items, public signatures, the Archivum schema, the object layout).
 5. **Verify / acceptance criteria** — the commands to run and the expected result.
-6. **Report** — files changed, verify output, and any deviation or uncertainty (flag, don't guess).
+6. **Report** — files changed, verify output, and any deviation or uncertainty (flag, don't guess). Each agent
+   file caps its report's length (40 lines; a check's output is quoted from its failing part only).
 
 **Reader guardrails:**
 

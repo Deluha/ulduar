@@ -2,23 +2,26 @@
 
 A generic Python library and CLI that gives a data project a vault and someone watching it: a catalog and lineage
 (Freya, its database the Archivum), a cold archive (Hodir), a run ledger (Thorim), monitoring (Algalon) and the
-`mimiron` CLI with its connectors (Mimiron). Every fact lives in ONE file: this one holds the contract, rules and
-ask-first gates; the skill (`.claude/skills/ulduar-development/SKILL.md` — read it first) routes each task to its
-authoritative file, module detail to that module's `README.md`. Planned scope and phase process: `ROADMAP.md`.
-Paths below that start with `references/` are under `.claude/skills/ulduar-development/`.
+`mimiron` CLI with its connectors (Mimiron). Every fact lives in one file: this one holds the contract, rules and
+ask-first gates; the skill (`.claude/skills/ulduar-development/SKILL.md`, read it first) routes each task to its
+authoritative file. Planned scope: `ROADMAP.md`. `references/` paths are under `.claude/skills/ulduar-development/`.
 
-## Operating principles (NON-NEGOTIABLE)
+## Commands
+
+- Full verify, the done gate (the test services must be running): `python dev_tools/verify.py`
+- One test file, one test: `python -m pytest -q tests/test_ids.py`, plus `-k <name>`
+- Lint, types, conventions: `python -m ruff check .` · `python -m mypy` · `python dev_tools/check_conventions.py`
+- Test services (PostgreSQL 18, MinIO): `python dev_tools/services.py start`. Run `/clear` between unrelated tasks.
+
+## Operating principles
 
 1. **Flag uncertainties — ask, don't assume.** If intent, a design choice or a consumer-facing behaviour is unclear,
-   ask before writing code. Validate every request against repository patterns first; if it conflicts with an
-   established pattern, flag it — never silently comply. Unattended: take the most reasonable reading and record the
-   assumption explicitly in the reply. The *Ask first* list below and workflow-file ⚑ marks are mandatory gates.
-2. **The orchestrator designs and signs off; the writer implements; the reader reads; the reviewer reviews.** The
-   session model owns ⚑ gates, design, briefs and the done gate (reads the diff, runs the verify). Repo edits →
-   `implementer` (`effort: "high"` on the call for bug fixes, schema, archive and integrity work, edge cases) —
-   except a small edit, which the orchestrator makes itself: one file, ≤ ~20 changed lines, no ⚑ item, no new
-   logic. Reads spanning more than three files → `reader`; diff review → `reviewer`; never `general-purpose` for
-   edits, never a `model` on the call. Briefs, effort, reruns → `references/recipes.md#orchestration`
+   ask before writing code. A request that conflicts with an established repository pattern is flagged, never
+   silently followed. Unattended: take the most reasonable reading and record the assumption in the reply.
+2. **The orchestrator designs and signs off; the writer implements; the reader reads; the reviewer reviews.** Repo
+   edits → `implementer`, except a small edit, which the orchestrator makes itself: one file, ≤ ~20 changed lines,
+   no ⚑ item, no new logic. Reads spanning more than three files → `reader`; diff review → `reviewer`. Roles,
+   briefs, effort, reruns and the done gate: `references/recipes.md#orchestration`
 3. **Be concise.** Lead with the outcome; checklists and tables over prose; no filler. Never suppress the required
    signals: a confidence label (High/Medium/Low) on architectural calls, a flag for pattern conflicts or spotted
    smells, for/against on non-trivial approaches, and a better approach when one exists.
@@ -39,8 +42,7 @@ Binding short form; the full form of rule N is section RN of `references/convent
    configuration file in its own repository.
 2. **One canonical helper** — shared helpers are defined once and imported, never re-implemented; library code logs
    through `logging`, CLI output goes through the console helpers, never raw `print`.
-3. **Safe SQL** — an identifier is composed with the driver's quoting, a value is bound as a parameter; never
-   string formatting.
+3. **Safe SQL** — identifiers are composed with the driver's quoting, values are bound as parameters; never formatted.
 4. **No files the user didn't ask for** — `tests/` is the only test location, no markdown beyond the permanent docs.
 5. **The vault is immutable** — an archived object is never overwritten; every deletion is explicit and recorded:
    a declared retention rule, the built-in incomplete-put rule or a purge; recorded history is corrected by a
@@ -49,12 +51,10 @@ Binding short form; the full form of rule N is section RN of `references/convent
    that can only read; write only to the Archivum and the archive store.
 7. **Own schema through the ledger** — the Archivum's tables are created and changed through Ulduar's own
    versioned-SQL ledger, never by ad-hoc DDL.
-8. **Docs move with the code** — a documented area's change updates its `README.md` in the same PR (`[skip-docs]`:
-   escape hatch).
+8. **Docs move with the code** — a documented area's change updates its doc in the same PR (escape: `[skip-docs]`).
 9. **Real services in tests** — database behaviour on PostgreSQL 18, archive behaviour on an S3-compatible server,
-   both local throwaway instances; never a mock — only a third-party API with no local real server is tested
-   against a local simulated server built from recorded responses; a skipped service test fails the done gate;
-   tests never connect to a consumer's database, Drive folder or bucket.
+   both local throwaway instances; never a mock (the one exception, a simulated third-party API: R9); a skipped
+   service test fails the done gate; tests never connect to a consumer's database, Drive folder or bucket.
 10. **One module per component, flow-only entry** — each component sits behind its own public facade; the
     `mimiron` entry holds only command flow.
 11. **No secrets stored or logged** — credentials arrive from the environment at run time; none is stored in the
@@ -62,8 +62,8 @@ Binding short form; the full form of rule N is section RN of `references/convent
 
 ## Ask first
 
-⚑ Never change without explicit user confirmation (workflow files add task-specific ⚑ gates) — a wrong guess
-corrupts a consumer's vault, its recorded history or its integration:
+⚑ Confirm with the user before changing any of these (workflow files add task-specific ⚑ gates, equally binding) —
+a wrong guess corrupts a consumer's vault, its recorded history or its integration:
 
 - The Archivum schema; the archive's object layout and checksum definition.
 - Public API and CLI surface: signatures, commands, flags, output layout, exit codes, the configuration format.
@@ -72,5 +72,9 @@ corrupts a consumer's vault, its recorded history or its integration:
 - Adding a runtime dependency; the supported PostgreSQL versions; the licence; the scope rules of `ROADMAP.md`.
 - Connecting any test, workflow or session to a system other than the local test services.
 - The guidance machinery and CI: `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/`, `.claude/hooks/`,
-  `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml` (path-gated by `permissions.ask`; changing
-  one: `references/workflows/changing-guidance.md`).
+  `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml` (`references/workflows/changing-guidance.md`).
+
+## Compact instructions
+
+Keep: the user's decisions and ⚑ confirmations, the task and its acceptance criteria, the files changed and what is
+left, the output of a failing check. Drop: file dumps, finished exploration, passing output, superseded plans.

@@ -6,8 +6,8 @@ A new Codespace or Dev Container sets itself up (`.devcontainer/devcontainer.jso
 Python 3.11 or newer and Docker:
 
 ```bash
-git clone https://github.com/Deluha/Project_Ulduar.git
-cd Project_Ulduar
+git clone https://github.com/Deluha/ulduar.git
+cd ulduar
 pip install -e ".[dev]"             # editable install with the tooling
 pre-commit install                  # git hooks, all stages
 python dev_tools/services.py start  # PostgreSQL 18 and MinIO test services
