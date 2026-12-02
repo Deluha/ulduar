@@ -4,6 +4,8 @@ The hook/CI guard rail, the verify command, the local test services, the GitHub 
 and dependency policies. What each checker parses (so you don't break a line shape it greps) is in
 `references/checkers.md`. Test inventory: `tests/README.md`.
 
+Contents (read the section you need): Gates · verify · test-services · workflows · README policy · Dependency policy.
+
 ## Gates
 
 Hooks live in `.pre-commit-config.yaml`; `pre-commit install` wires every stage (the cloud session-start
@@ -27,7 +29,9 @@ Claude Code sessions add guards from `.claude/settings.json` (not git hooks — 
 | `.claude/hooks/session-start.sh` | session start, cloud sessions only (`ULDUAR_SKIP_DEV_SETUP=1` skips it) | Installs the `dev` extra and the git hooks (skipped while the files that decide the install are unchanged), starts the Docker daemon and the test services, exports their `ULDUAR_TEST_*` settings |
 | `.claude/hooks/post_edit_check.py` | after every `.py` edit | `ruff check` on the file + `dev_tools/check_conventions.py`; a failure is fed back to the model |
 | `permissions.ask` | before an edit to the guidance machinery and CI: `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/`, `.claude/hooks/`, `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml` | Forces a confirmation prompt — the mechanical half of the CLAUDE.md "Ask first" list |
-| `permissions.deny` | a `Read` of `.env*`, `*.pem`, `*.pfx`, `*.key`; the `Explore` agent | Keeps secret files out of the session context; `Explore` bypasses `reader` |
+| `permissions.deny` | a `Read` of `.env*`, `*.pem`, `*.pfx`, `*.p12`, `*.key`, `.pgpass`, `pg_service.conf`, `.netrc` in the repository, and of the home directory's `.pgpass`, `.netrc`, `.aws/credentials` and `.ssh/`; the `Explore` agent | Keeps credential and connection files out of the session context; `Explore` bypasses `reader` |
+| `permissions.allow` | the verify command, the checkers, the test-services command, `pytest`, `ruff check`, `mypy`, read-only `git` | Routine safe commands run without a prompt |
+| `autoCompactWindow` | every session | Auto-compaction treats the context as 200 000 tokens at most: earlier compaction on a larger-window model, no change on a 200 000-token one; what a summary keeps: `CLAUDE.md` "Compact instructions" |
 
 ## verify
 

@@ -4,6 +4,8 @@ Full forms of the hard rules R1–R11 (short forms: `CLAUDE.md`), the simplicity
 SQL and archive patterns. Each rule names how it is enforced: a checker rule C1–C10
 (`references/checkers.md#checker-project-conventions`), a test, or review.
 
+Contents (read the section you need): R1 … R11 · Simplicity audit · Error handling · SQL and archive patterns.
+
 ## R1 generic core, standalone
 
 The package serves any data project. Nothing inside it names a consumer, a consumer's schema, table, folder

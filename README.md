@@ -38,8 +38,8 @@ file is described in `ulduar/README.md`, installing the Archivum in `ulduar/frey
 For development (Python 3.11 or newer, Docker for the local test services):
 
 ```bash
-git clone https://github.com/Deluha/Project_Ulduar.git
-cd Project_Ulduar
+git clone https://github.com/Deluha/ulduar.git
+cd ulduar
 pip install -e ".[dev]"
 pre-commit install
 python dev_tools/services.py start
