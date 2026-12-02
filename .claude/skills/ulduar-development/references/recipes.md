@@ -43,9 +43,9 @@ orchestrator edits directly. Typical small edits: docs, a typo, a rename, a cons
 review fix. Anything else gets a brief and goes to `implementer`. When unsure, delegate. The orchestrator
 also reads up to three files itself; wider sweeps go to `reader`.
 
-**Verify once.** `implementer` runs the targeted tests/checks for the files it changed and pastes the
-raw summary line and the failing part of the output (missing output = fail); the orchestrator runs `dev_tools/verify.py` once at the done
-gate — the full suite is not run twice.
+**Verify once.** `implementer` runs the targeted tests/checks for the files it changed and pastes
+the raw summary line and the failing part of the output (missing output = fail); the orchestrator
+runs `dev_tools/verify.py` once at the done gate — the full suite is not run twice.
 
 **Built-in agents.** `Explore` is denied in `.claude/settings.json` (it bypasses `reader`). `Plan`
 stays enabled and inherits the session model. `general-purpose` is never used for implementation or
