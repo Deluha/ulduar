@@ -8,10 +8,10 @@ authoritative file. Planned scope: `ROADMAP.md`. `references/` paths are under `
 
 ## Commands
 
-- Full verify, the done gate (the test services must be running): `python dev_tools/verify.py`
+- Full verify, the done gate: `python dev_tools/verify.py`; its test services: `python dev_tools/services.py start`
 - One test file, one test: `python -m pytest -q tests/test_ids.py`, plus `-k <name>`
 - Lint, types, conventions: `python -m ruff check .` · `python -m mypy` · `python dev_tools/check_conventions.py`
-- Test services (PostgreSQL 18, MinIO): `python dev_tools/services.py start`. Run `/clear` between unrelated tasks.
+- Run `/clear` between unrelated tasks.
 
 ## Operating principles
 
@@ -62,8 +62,8 @@ Binding short form; the full form of rule N is section RN of `references/convent
 
 ## Ask first
 
-⚑ Confirm with the user before changing any of these (workflow files add task-specific ⚑ gates, equally binding) —
-a wrong guess corrupts a consumer's vault, its recorded history or its integration:
+⚑ Never change any of these without the user's explicit confirmation (workflow-file ⚑ gates bind equally) — a wrong
+guess corrupts a consumer's vault, its recorded history or its integration:
 
 - The Archivum schema; the archive's object layout and checksum definition.
 - Public API and CLI surface: signatures, commands, flags, output layout, exit codes, the configuration format.

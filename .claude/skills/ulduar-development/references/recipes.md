@@ -2,7 +2,8 @@
 
 Copy-paste utility: pre-change greps, orchestration, the Implementation Decision format and the lessons loop.
 
-Contents (read the section you need): Grep before coding · Orchestration · Implementation Decision format · Lessons loop.
+Contents (read the section you need): Grep before coding · Orchestration · Implementation Decision format ·
+Lessons loop.
 
 ## Grep before coding
 
@@ -43,7 +44,7 @@ review fix. Anything else gets a brief and goes to `implementer`. When unsure, d
 also reads up to three files itself; wider sweeps go to `reader`.
 
 **Verify once.** `implementer` runs the targeted tests/checks for the files it changed and pastes the
-raw output (missing output = fail); the orchestrator runs `dev_tools/verify.py` once at the done
+raw summary line and the failing part of the output (missing output = fail); the orchestrator runs `dev_tools/verify.py` once at the done
 gate — the full suite is not run twice.
 
 **Built-in agents.** `Explore` is denied in `.claude/settings.json` (it bypasses `reader`). `Plan`
@@ -60,7 +61,7 @@ task over.
 | Understand, ⚑ gates, pattern validation, design, decomposition | Orchestrator | Never delegated; ask-first items stay with the user |
 | Sweeps, greps, reads over three files | `reader` | Returns conclusions + `file:line`, not dumps |
 | Implementation, tests, mechanical edits, README/docs, release-notes text | `implementer` | One writer per independent file; ≤3 in parallel; small edits: orchestrator, per the threshold |
-| Targeted checks: the tests and checkers for the touched files | `implementer` | Same brief as the edit; raw output pasted verbatim |
+| Targeted checks: the tests and checkers for the touched files | `implementer` | Same brief as the edit; summary line and failing output pasted verbatim |
 | Diff review (bugs, R1–R11, simplicity audit, messages/CLI) | `reviewer` | Every non-trivial diff; never the author |
 | Final call, fixes to review findings | Orchestrator decides; `implementer` applies (or the orchestrator, under the small-edit threshold) | Re-review only if the fix is non-trivial |
 | Done gate | Orchestrator, itself | Reads the actual `git diff` and runs the verify with the test services up; a subagent's summary is never evidence of done |
@@ -78,8 +79,8 @@ criteria and never the author's reasoning.
    immutable vault, R6 read-only towards consumers, R8 docs, R9 real services in tests, R11 no secrets)
    and what NOT to touch (⚑ items, public signatures, the Archivum schema, the object layout).
 5. **Verify / acceptance criteria** — the commands to run and the expected result.
-6. **Report** — files changed, verify output, and any deviation or uncertainty (flag, don't guess). Each agent
-   file caps its report's length (40 lines; a check's output is quoted from its failing part only).
+6. **Report** — files changed, verify output, and any deviation or uncertainty (flag, don't guess). The
+   `implementer`, `reader` and `reviewer` files cap the report at 40 lines.
 
 **Reader guardrails:**
 

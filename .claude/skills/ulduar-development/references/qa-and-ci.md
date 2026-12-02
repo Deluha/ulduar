@@ -31,7 +31,7 @@ Claude Code sessions add guards from `.claude/settings.json` (not git hooks — 
 | `permissions.ask` | before an edit to the guidance machinery and CI: `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/`, `.claude/hooks/`, `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml` | Forces a confirmation prompt — the mechanical half of the CLAUDE.md "Ask first" list |
 | `permissions.deny` | a `Read` of `.env*`, `*.pem`, `*.pfx`, `*.p12`, `*.key`, `.pgpass`, `pg_service.conf`, `.netrc` in the repository, and of the home directory's `.pgpass`, `.netrc`, `.aws/credentials` and `.ssh/`; the `Explore` agent | Keeps credential and connection files out of the session context; `Explore` bypasses `reader` |
 | `permissions.allow` | the verify command, the checkers, the test-services command, `pytest`, `ruff check`, `mypy`, read-only `git` | Routine safe commands run without a prompt |
-| `autoCompactWindow` | the conversation reaches 200 000 tokens | Compacts earlier than the model's full window; what a summary keeps: `CLAUDE.md` "Compact instructions" |
+| `autoCompactWindow` | every session | Auto-compaction treats the context as 200 000 tokens at most: earlier compaction on a larger-window model, no change on a 200 000-token one; what a summary keeps: `CLAUDE.md` "Compact instructions" |
 
 ## verify
 
