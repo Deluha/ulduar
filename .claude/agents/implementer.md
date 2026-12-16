@@ -11,8 +11,9 @@ targeted tests and checks for the files you changed before finishing; the orches
 runs the full verify once at the done gate. Service tests run against the local
 PostgreSQL 18 and object-store test instances only; never connect to a consumer's
 database, Drive folder or bucket, or anywhere else.
-Report back: files changed, test results, and anything you were unsure about. If the
-brief is ambiguous, blocked, or touches a CLAUDE.md "Ask first" item, stop and say so
+Report back in at most 40 lines: files changed, test results (the summary line, and
+only the failing part of any output), and anything you were unsure about. If the brief
+is ambiguous, blocked, or touches a CLAUDE.md "Ask first" item, stop and say so
 instead of guessing.
 Never print secret, token or credential values: no shell tracing (`bash -x`,
 `set -x`) and no environment dumps (`env`, `printenv`, `set`); test a
