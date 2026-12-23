@@ -22,7 +22,7 @@ code, docs and messages use them consistently.
 |---|---|---|---|---|
 | Freya | Keeper of life, tender of the Conservatory | Catalog: registry of projects, datasets and artifacts, and the lineage between them; its database is **the Archivum** | `freya` | 1 |
 | Hodir | Keeper of winter | Cold archive: immutable, content-addressed storage; retention; integrity and restore verification | `hodir` | 2 |
-| Mimiron | The tinkerer | The `mimiron` CLI (the only command-line entry), the connectors and the GitHub Action | `mimiron` | 3 |
+| Mimiron | The tinkerer | The `mimiron` CLI (the only command-line entry), the connectors and the GitHub Action | `mimiron` | 3a, 3b |
 | Thorim | Keeper of storms, master of the Arena | Run ledger: every run with status, timings, measurements, inputs and outputs | `thorim` | 4 |
 | Algalon | The Observer | Monitoring: judges freshness, missed runs, volume drift, backup age and integrity; verdicts and alerts | `algalon` | 5 |
 

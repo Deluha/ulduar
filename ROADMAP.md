@@ -25,8 +25,8 @@ The gaps of a typical data project, as surveyed on 2026-11-22:
 
 | Gap | Today | Addressed in |
 |---|---|---|
-| Run history | No runs, timings or row counts are recorded; workflow logs expire after 30 days. | Phase 4; archiving workflow logs: Phase 3 sign-off (*proposed*: Later) |
-| Archive | Database dumps live 14 days as CI artifacts; a shared drive holds the only copy of the raw files; reports and trained models are not kept. | Phases 2–3 |
+| Run history | No runs, timings or row counts are recorded; workflow logs expire after 30 days. | Phase 4; archiving workflow logs: Later |
+| Archive | Database dumps live 14 days as CI artifacts; a shared drive holds the only copy of the raw files; reports and trained models are not kept. | Phases 2–3b |
 | Monitoring | Freshness is printed, never judged; nothing checks volume drift or missed runs; no dump has its restore verified. | Phase 5 |
 | Catalog and lineage | None. | Phase 1 |
 | Other planned consumers | Backups, alerting and audit are planned, not built. | v0.2 |
@@ -241,7 +241,9 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
 | 0 — Development process | v0.1 | Merged | |
 | 1 — Freya | v0.1 | Merged | |
 | 2 — Hodir | v0.1 | Merged | [Deluha/ulduar#9](https://github.com/Deluha/ulduar/pull/9) |
-| 3 — Mimiron | v0.1 | Not started | |
+| Hardening of Phases 1 and 2 | v0.1 | In review | [Deluha/ulduar#16](https://github.com/Deluha/ulduar/pull/16) |
+| 3a — Mimiron: the CLI and the first connectors | v0.1 | Not started | |
+| 3b — Mimiron: Drive and the GitHub Action | v0.1 | Not started | |
 | 4 — Thorim | v0.1 | Not started | |
 | 5 — Algalon | v0.1 | Not started | |
 | 6 — First adoption and release | v0.1 | Not started | |
@@ -254,7 +256,8 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
 ## Running a phase
 
 One development session per phase, in order. A phase starts only when the previous phase's pull request
-is merged. Kick-off prompt: "Implement Phase N of `ROADMAP.md` following its Running a phase section."
+is merged. A phase split in two (3a, 3b) counts as two. Kick-off prompt: "Implement Phase N of
+`ROADMAP.md` following its Running a phase section."
 
 1. **Read.** This file, then `CLAUDE.md` and the development skill (both exist from Phase 0 on).
 2. **Sign-off first.** Present the phase's sign-off items to the owner as concrete proposals (table
@@ -347,7 +350,7 @@ Sign-off: the Archivum's tables and columns; whether it is its own database or a
 consumer's (*proposed*: its own database — D29 presumes that one Archivum may serve several projects);
 the artifact kinds (*proposed*: raw file, database dump, report, model, log); what identifies a dataset
 across runs; the connection contract; the ledger's table and step format; how a consumer installs and
-upgrades the Archivum (*proposed*: a library call in Phase 1, a `mimiron` command in Phase 3); the scope
+upgrades the Archivum (*proposed*: a library call in Phase 1, a `mimiron` command in Phase 3a); the scope
 column and what it is called (D27); what the Archivum's host must offer — reachability from the
 consumer's jobs, TLS, connection limits (D28); how one project's credential is kept from another
 project's records (D29; *proposed*: one role per project and row-level security); how append-only is
@@ -399,9 +402,9 @@ Sign-off decisions (owner, 2026-11-26: F1–F35 confirmed as proposed; F28's ses
 | F16–F18 | History retention and redaction | A retention rule is appended per project and history; the latest wins; no rule means keep for ever. Applying a rule lists by default (dry run) and records an action in the same transaction as the delete. Ages out: artifact, lineage edge. Redactable: `artifact.origin` (to NULL), `dataset.name` and `dataset.namespace` (to `redacted:<id>`). Reasons: `personal_data`, `secret`, `recorded_by_mistake`. Retention and redaction records never age out and are never redacted. Object manifests carry no redactable field; Phase 2 writes the removal records to the store and re-applies them after a restore or a rebuild. |
 | F19–F22 | Ledger | Steps in `ulduar/freya/steps/NNNN_<name>.sql` with `-- ulduar-kind:` and `-- ulduar-min-library:` headers, never edited once released. The ledger table records step, name, kind, SHA-256, minimum library version, applying version and time. `freya.install(config, allow_breaking=False)` installs and upgrades in one transaction under a transaction-scoped advisory lock with a lock timeout. A breaking step needs the flag; a changed checksum of an applied step is refused. At connect, the library refuses a schema whose minimum library version is above its own, or one with an unknown breaking step. |
 | F23 | Server versions | PostgreSQL 18 only, checked at connect. |
-| F24–F26 | Configuration and connection | One TOML file (default `ulduar.toml`), read with `tomllib`: `version = 1`, `[project]` name and scope, `[archivum]` `dsn_env` and the timeouts. Unknown keys are refused; credentials are given only as names of environment variables. psycopg 3, one connection per catalog session, no pool, no prepared statements, transaction-scoped settings only. Timeouts: connect 10 s, statement 30 s, lock 5 s, 60 s budget per call. A non-loopback host needs `sslmode` `verify-full` or `verify-ca`. A job holds at most one connection. |
+| F24–F26 | Configuration and connection | One TOML file (default `ulduar.toml`), read with `tomllib`: `version = 1`, `[project]` name and scope, `[archivum]` `dsn_env`, the optional `ledger_dsn_env` for the ledger role (confirmed 2026-12-23) and the timeouts. Unknown keys are refused; credentials are given only as names of environment variables. psycopg 3, one connection per catalog session, no pool, no prepared statements, transaction-scoped settings only. Timeouts: connect 10 s, statement 30 s, lock 5 s, 60 s budget per call. A non-loopback host needs `sslmode` `verify-full` or `verify-ca`. A job holds at most one connection. |
 | F27–F31 | Public surface | `ulduar.config`, `ulduar.errors` and the `ulduar.freya` facade with the calls of F28 (`install`, `schema_status`, `onboard_project`, `open_catalog`, `declare_history_retention`, `apply_history_retention`, `redact`, and the catalog session's register, get, find, lineage, ancestors and descendants calls). Exceptions under `UlduarError`. Loggers under `ulduar.*` with no handler of their own. SemVer, with a deprecation warning for at least one minor release. |
-| F32 | Runtime dependency | `psycopg>=3.2,<4`, plus the extra `project-ulduar[binary]` for `psycopg[binary]`. |
+| F32 | Runtime dependency | `psycopg>=3.2.4,<4` (raised from 3.2, 2026-12-23: earlier releases lack the transaction-timeout error or lose its code), plus the extra `project-ulduar[binary]` for `psycopg[binary]`. |
 | F33–F35 | CI and toolchain | CI tests Python 3.11 to the newest release `actions/setup-python` offers. The packaging check builds the wheel and imports it outside the checkout. Also: a hashed dev-tool lock, container images pinned by digest, a 90 % branch-coverage floor on `ulduar/`, a weekly `pip-audit` and CodeQL workflow, and GitHub private vulnerability reporting with a threat model in `SECURITY.md`. |
 
 *Amended 2026-11-26, after the phase review (owner-confirmed; step 1 had not been released, so it was edited in
@@ -484,66 +487,100 @@ enforced, that `CopyObject` ignores `If-None-Match` and overwrites, and that a b
 | H10 | Verify | Re-reads every byte and compares SHA-256 itself; full, or `sample=N` — the N objects whose last passing check is oldest, never-checked first. The rotation period is an Algalon expectation (Phase 5). A storage class that cannot be read at once is a finding. |
 | H11 | Reconcile, incomplete puts (D31, D38) | Reconcile lists objects without an entry, registered entries without an object (unless a confirmed deletion explains it) and unfinished uploads, ignoring anything younger than the grace period. `clean_incomplete(dry_run=True)` (deleter credential) adopts an orphan with a manifest and removes, with a record, one without. Grace period: 7 days by default, at least 1 day. |
 | H12–H13 | Retention classes | No class keeps for a limited time unless declared. A put names its class, fixed at archive time; the keep period is the latest rule recorded in the Archivum, declared by the ledger role. An object is deletable only when every registration of it has expired under its own class; a class without a rule keeps for ever. |
-| H14 | Safeguards | `keep_newest` defaults to 1 (the newest copy of a dataset is never deleted by age alone); `max_deletions_per_run` defaults to 100 unless a flag is given; a shortening rule needs `confirm_shortening=True`, recorded in the rule; apply is a dry run by default. |
+| H14 | Safeguards | `keep_newest` defaults to 1 (the newest copy of a dataset is never deleted by age alone); `max_deletions_per_run` defaults to 100 unless a flag is given; a shortening rule needs `confirm_shortening=True`, recorded in the rule (a rule that keeps for ever never shortens, whatever its `keep_newest`; confirmed 2026-12-23); apply is a dry run by default. |
 | H15 | Put against deletion (D37) | Both take a transaction-scoped advisory lock on (project, scope, checksum). A put, under it, checks the object exists, then writes its registration (if the object is gone it uploads again). A deletion commits its intent, then under the lock records `cancelled` if a registration arrived after the intent, or deletes every version and the content's manifests and records `confirmed` once no version is left; under object lock the intent stays open. |
 | H16 | Purge (D39) | `purge(config, scope, checksum, reason)` under the deleter credential, reasons as redaction's (`personal_data`, `secret`, `recorded_by_mistake`); removes the object, its versions and its manifests; records identifier, checksum, size and reason; catalog entries are untouched. |
 | H17 | Tables | Step 2 (`0002_archive.sql`, additive): `archive_registration`, `archive_retention_rule`, `archive_deletion` (never ages out, never redacted), `archive_check` and `archive_finding` (monthly partitions); row-level security, append-only triggers and grants as step 1. |
 | H18 | Bucket and credentials (D35) | Writer: put, get, list and multipart actions including abort, no delete. Deleter: a separate credential that deletes objects and versions. Overwrites refused by the store through a conditional-write policy or versioning (MinIO: versioning only); object lock recommended; immediate-retrieval classes only; no lifecycle rule may expire or move an object. Directory: files 0444, linked into place, no symbolic link followed, regular files only — the weaker guarantee. |
-| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3. |
+| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3a. |
 | H20 | Configuration | An optional `[archive]` table: `backend` (`s3` or `directory`), `path`, `bucket`, `prefix`, `region`, `endpoint_url_env`, `proxy_env`, `spool_dir`, `spool_limit_gib` (100), `incomplete_put_grace_hours` (168), `max_deletions_per_run` (100), and `[archive.writer]` / `[archive.deleter]` naming environment variables only. |
 | H21 | Runtime dependency | `boto3>=1.36,<2` as the extra `project-ulduar[s3]`; the directory backend needs none. |
-| H22 | Tests | The pinned MinIO stays; a second server stays Later. The test services provision a writer user without delete and a deleter user. A wrapper in `tests/` that passes every call to the real backend and raises at a chosen step is allowed under hard rule 9. Put against put and put against deletion run on two connections. |
+| H22 | Tests | The pinned MinIO stays; a second server arrives in Phase 3a (amended 2026-12-23). The test services provision a writer user without delete and a deleter user. A wrapper in `tests/` that passes every call to the real backend and raises at a chosen step is allowed under hard rule 9. Put against put and put against deletion run on two connections. |
 | H23 | Freya's component hook | `Catalog.transaction(what)` (public): one transaction on the session's connection with the time limits, error translation and partition retry; Hodir registers the artifact through `register_artifact`, then writes its registration under the address lock in it. Thorim and Algalon reuse it (F26 holds: one connection per job). |
 | H24–H27 | Phase 1 knock-ons | `freya.redact` takes an optional `record_id`; an artifact whose object is still archived does not age out of history; step 2 replaces `ensure_partitions` and `drop_empty_partitions` to cover the two new partitioned tables, and both join `HISTORIES`; the dev container provisions the same writer and deleter users. |
 | H28 | Rebuild in two steps | `Archive.rebuild` (recording role) re-registers artifacts from manifests and restores deletion records, and lists the redaction and history-retention records of the store; `freya.reapply_removals(config, records)` (ledger role) applies those the Archivum lacks under their original ids — one connection at a time. |
 | H29 | Surface confirmed after the phase review | `freya.redact(..., redaction_id=)` (H24's keyword, renamed: `record_id` names the redacted record); `Catalog.transaction(what, work, *, event_ats=())` takes a callable so it can retry on a missing partition; `freya.ledger_transaction`, the ledger-role counterpart; `ulduar.freya` exports `Connection`, `RetentionAction`, `ReapplyResult`; the `ulduar.hodir` facade exports its result records (`Reconciliation`, `Rebuild`, `OpenIntent`, `Adoption`, `Orphan`, `CleanupRun`, `UnfinishedUpload` among them); `[archive.writer]` / `[archive.deleter]` hold `access_key_env`, `secret_key_env` and an optional `session_token_env`; step 2 grants the recording group SELECT on `redaction` and `history_retention_action` (its own project's rows) and EXECUTE on `artifact_is_archived`, for the record sweep of H4. |
 | H30 | Shared rules below the components | The schema name and `qualified`, the artifact kinds, the history and redaction vocabularies and the validators both components use move to one private module below them, `ulduar._schema`, as `_db` and `_ids` sit; Hodir imports no Freya module outside the facade (R10). |
 | H31 | Amendments after the phase review | H10: `sample=N` takes the N objects whose last check of any outcome is oldest, never-checked first, so a failing object no longer holds the rotation. H12–H14: an object's age counts from its registration's `recorded_at` against the database's clock (a rebuild restarts it, erring towards keeping); `apply_retention` takes no `now`. H8: reconcile only reports unfinished uploads; `clean_incomplete` aborts them. |
-| H32 | Deletion order and schema step 3 (confirmed by the owner, 2026-12-23) | H15's order, after the re-review, under the address lock. With no version of the object left, a deletion confirms, except that it cancels, and logs an error, when a later registration is not due. Otherwise it cancels on a later registration or an object no longer due, else deletes every version, outside the call budget, and confirms. The manifests are deleted after the outcome commits, and `clean_incomplete` removes any that outlive it. Schema step 3: a restored deletion keeps its original time (`first_recorded_at`), and `ensure_partitions` searches `pg_temp` last. |
+| H32 | Deletion order and schema step 3 (confirmed by the owner, 2026-12-23) | H15's order, after the re-review, under the address lock. With no version of the object left, a deletion confirms, except that it cancels, and logs an error, when a later registration is not due. Otherwise it cancels on a later registration or an object no longer due, else deletes every version, outside the call budget, and confirms. The manifests of its registrations are deleted after the outcome commits, and `clean_incomplete` removes any that outlive it. Manifests an interrupted put left without a registration are deleted by a purge before it confirms, under the same lock; one that arrives after the object is gone stays, because a rebuild ignores it unless the same content is archived again (corrected 2026-12-23). Schema step 3: a restored deletion keeps its original time (`first_recorded_at`), and `ensure_partitions` searches `pg_temp` last. |
 
-### Phase 3 — Mimiron
+### Hardening of Phases 1 and 2
+
+A full review of the merged Phases 1 and 2, before anything is built on them. The owner confirmed the items
+on 2026-12-23; one pull request, one commit per topic.
+
+| # | Item | Decision |
+|---|---|---|
+| K1 | Restored history rule | After a rebuild, a restored history rule removes what it had removed and nothing more: `freya.reapply_removals` appends a rule after it, which repeats the rule in force when that one was declared later and otherwise keeps for ever, so nothing further ages out until the owner declares a rule again. |
+| K2 | Retention against registration | Schema step 4: a registration takes a shared lock that the retention of artifact history takes exclusively, so an artifact cannot age out while it is being registered. |
+| K3 | Longest keep period | `keep_days` is at most 36,500 (100 years), in Python and in schema step 4; a larger value recorded earlier is read as the limit. |
+| K4 | One clock | History retention reads the database's clock; `freya.apply_history_retention` loses its `now` argument, as `apply_retention` did (H31). |
+| K5 | A slow rule | A history-retention rule whose failure closes the connection is reported; the run reconnects and continues with the other rules. |
+| K6 | Project isolation | `mimiron doctor` (Phase 3a) checks again that each login is limited to its own project. Opening the catalog does not check it, which could lock out running jobs. |
+| K7 | Deletion order | The correction in H32. |
+| K8 | CI and dependencies | CI and development install from the hashed lock; one job tests the lowest supported dependency versions; the wheel is tested with its `s3` extra; a test keeps the locks and `pyproject.toml` in step. |
+
+The owner confirmed the exact DDL of schema step 4 on 2026-12-23.
+
+### Phase 3a — Mimiron: the CLI and the first connectors
 
 | Commit | Content |
 |---|---|
-| 1 | `mimiron` CLI skeleton, configuration loading, console helpers, exit codes. |
-| 2 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`. |
-| 3 | Connector: a directory of files (reports, exports, models). |
-| 4 | Connector: `pg_dump` of a database, read-only, streamed into the archive; the same connector archives a dump of the Archivum itself (D32); a dump is committed only when `pg_dump` exits successfully (D36). |
-| 5 | Connector: a Google Drive folder, archiving files that are new or changed since the last run. |
-| 6 | `mimiron doctor`: refuses a writing credential that can delete (D35); it also checks the configuration, the connections and the stores, refuses a consumer-database role that can write (D6) and probes the consumer's own bucket for the capabilities Hodir requires (*proposed*). |
-| 7 | A composite GitHub Action that installs Ulduar and runs one `mimiron` command. |
-| 8 | Docs and release-notes entry. |
+| 1 | `mimiron` CLI skeleton, configuration loading, console helpers, exit codes, the text and JSON output. |
+| 2 | Commands to install or upgrade the Archivum and to onboard a project. |
+| 3 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`, with the library call behind `archive list`. |
+| 4 | Maintenance commands: rebuild, re-applying removals, declaring and applying retention (archive and history), the clean-up of incomplete puts, and redaction. |
+| 5 | Connector: a directory of files (reports, exports, models). |
+| 6 | Connector: `pg_dump` of a database, read-only, streamed into the archive; the same connector archives a dump of the Archivum itself (D32); a dump is committed only when `pg_dump` exits successfully (D36). |
+| 7 | A second S3-compatible server in the test services, so that more than one implementation is tested. |
+| 8 | `mimiron doctor`: the configuration, the connections and the stores; refuses a writing credential that can delete (D35) and a consumer-database role that can write (D6); checks project isolation (K6) and the `pg_dump` client's version; probes the consumer's own bucket for the capabilities Hodir requires, and refuses one whose lifecycle rules move or expire archived objects (confirmed 2026-12-23). |
+| 9 | Docs and release-notes entry. |
 
-Sign-off: command names, flags and output layout; how the Drive connector authenticates (*proposed*: the
-consumer's own service account, read-only scope); where the GitHub Action lives; how `mimiron doctor`
-decides that a role can write; the runtime dependencies this phase adds (*proposed*: the Drive client as
-an optional extra); how the simulated Drive server is built and kept true to the real service (D42;
-*proposed*: responses recorded once from the real interface by the owner, stored without credentials or
-real file contents, and recorded again when the interface's version changes); whether a connector for a
-consumer's workflow logs joins v0.1 (*proposed*: Later); the exit-code contract (*proposed*: a code of
-its own for "could not judge", distinct from a failing verdict and from a usage error) and
-machine-readable output from the first commit (*proposed*: a versioned JSON form of every listing, show,
-verdict and check); how `pg_dump` is run (*proposed*: custom format only, restored with `pg_restore` and
-never fed to a client as a script, the password never on a command line, a client at least as new as the
-server it dumps and how a matching client reaches the runner, reference counts recorded at dump time for
-the restore drill); how a consumer installs the package, moved here from Phase 6 because the GitHub
-Action installs it (*proposed*: the Action installs the code at its own ref into an environment of its
-own; the package index is Phase 6's); how credentials reach a connector (*proposed*: through the client's
-standard chain, short-lived identity preferred over a stored key); which role dumps a shared Archivum and
-into which store (D32); whether the storage, connector and notifier interfaces are public and under the
-versioning policy — the adapter D5 names is designed here (*proposed*: small typed protocols, chosen by
-argument; the library is synchronous); the directory connector's handling of links and special files
-(*proposed*: as the local backend, Phase 2); the Drive connector's change rule (*proposed*: the file's
-identifier with its checksum or version; a declared export format for a document that has no bytes of its
-own, or a listing as not archived, never silence; a source deletion recorded; a download checked against
-the source's checksum before it is committed); the operating systems supported.
+### Phase 3b — Mimiron: Drive and the GitHub Action
+
+| Commit | Content |
+|---|---|
+| 1 | Connector: a Google Drive folder, archiving files that are new or changed since the last run. |
+| 2 | A composite GitHub Action that installs Ulduar and runs one `mimiron` command. |
+| 3 | Docs and release-notes entry. |
+
+**Sign-off of Phases 3a and 3b, confirmed by the owner (2026-12-23):**
+
+| # | Item | Decision |
+|---|---|---|
+| M1 | Command layout | `mimiron <group> <command>`; common flags `--config` (default `ulduar.toml`), `--project`, `--dry-run`, `--yes` and `--format text\|json`. The JSON output carries a version number. |
+| M2 | Exit codes | 0 success, 1 a failing verdict, 2 a usage or environment error, 3 could not judge. |
+| M3 | How `pg_dump` runs | Custom format only; a client at least as new as the server; the password never on a command line; row counts recorded with each dump, for the restore drill (Phase 5). Source servers: PostgreSQL 14 to 18. |
+| M4 | A dump of the Archivum (D32) | Taken with the ledger role and `--enable-row-security`, its row counts compared so that a dump cut short by row security is noticed; it goes to the configured archive store. |
+| M5 | A role that can write (D6) | `doctor` refuses a consumer-database role that is a superuser, owns objects, or holds any write or create privilege, directly or through membership. |
+| M6 | Drive | The consumer's own read-only service account; the client is an optional extra. A change is detected by the file's identifier with its checksum or version, and a download is checked against the source. A Google-native file uses a declared export format or is listed as not archived. A deletion at the source is recorded. |
+| M7 | The simulated Drive server (D42) | Built from responses the owner records once, without credentials or real contents. |
+| M8 | The GitHub Action | Lives in this repository and installs the code at its own ref. |
+| M9 | Credentials | Each client's standard chain, short-lived identities preferred over a stored key. |
+| M10 | Interfaces | The storage and connector interfaces are small, typed, synchronous and public. |
+| M11 | The directory connector | Treats links and special files as the local backend does (H18). |
+| M12 | Systems and scope | Linux is supported, macOS on a best-effort basis; a connector for workflow logs stays Later. |
+
+Still shown to the owner at the start of each phase, before code: the exact command names, samples of the
+text and JSON output, the public signatures, the configuration keys the connectors add, the second test
+server and its image, and the Drive client's name and version range. Open questions, also settled then:
+
+- Whether `mimiron doctor`, and later `mimiron run` and `mimiron observe`, are exceptions to M1's groups.
+- Where a dump's row counts (M3, M4) and a deletion at the source (M6) are recorded: neither the manifest nor
+  the Archivum has a place for them, and measurements arrive only in Phase 4.
+- How PostgreSQL 14 to 17 sources (M3) are tested: the test services run 18 only.
+- How a `pg_dump` client that is new enough reaches the runner (M3).
+- How `doctor` counts privileges every role holds through `PUBLIC` (M5): PostgreSQL 14 lets every role create
+  in the schema `public`, and every version lets it create temporary tables, by default.
+- How the standard credential chains (M9) fit the deleter's separate credentials (D35).
+- Whether the public interfaces of M10 fall under the versioning policy.
 
 ### Phase 4 — Thorim
 
 | Commit | Content |
 |---|---|
-| 1 | Run model: a run of a named job, with start, end, status, and where it ran (workflow, commit), read through a replaceable description of the environment (*proposed*); a run records its job's name, a failure's type and the exit status, never a command line, environment variables or a message text (D39). |
-| 2 | Python API: a context manager that opens and closes a run and records a failure before re-raising; a failure to record is reported and never fails the consumer's job (D33). |
+| 1 | Run model: a run of a named job, with start, end, status (`cancelled` among the outcomes), a link from a retry to the run it repeats, and where it ran (workflow, commit), read through a replaceable description of the environment (*proposed*); a run's id may be supplied by the caller; a run records its job's name, a failure's type and the exit status, never a command line, environment variables or a message text (D39). |
+| 2 | Python API: a context manager that opens and closes a run and records a failure before re-raising, and calls that open and close a run by its id, for a job that spans processes; a failure to record is reported and never fails the consumer's job (D33). |
 | 3 | Measurements: named numbers per run (row counts, durations, file counts). |
 | 4 | Inputs and outputs: a run links to the artifacts it read and wrote, feeding Freya's lineage. |
 | 5 | `mimiron run -- <command>`: wrap any command as a recorded run; `mimiron runs list / show`; the command's exit status is passed through and signals are forwarded (*proposed*). |
@@ -559,15 +596,16 @@ archive store and replayed stays open); how the environment a run reports is mad
 jobs do not run in GitHub Actions; the time a recording call may take before it gives up, and that after
 a first failure a run stops trying (D33; *proposed*: the budget of Phase 1's connection contract); the
 run's identity (*proposed*: a run identifier, a parent run, an attempt number, and start, completion,
-failure and abort as appended events); whether each run records the client library's version (*proposed*:
-yes, so that a client locked out by an upgrade is visible); that no actor identity is recorded unless the
-consumer asks for it (D40).
+failure and cancellation as appended events; caller-supplied ids, opening and closing by id, `cancelled`
+and links between retries are confirmed, 2026-12-23); whether each run records the client library's
+version (*proposed*: yes, so that a client locked out by an upgrade is visible); that no actor identity
+is recorded unless the consumer asks for it (D40).
 
 ### Phase 5 — Algalon
 
 | Commit | Content |
 |---|---|
-| 1 | Expectation model: declared per project in configuration, evaluated only from recorded history. |
+| 1 | Expectation model: declared per project in configuration, evaluated only from recorded history; a warning and a failing level, ages down to the minute, and a pause for one expectation (confirmed 2026-12-23). |
 | 2 | Freshness and schedule: a dataset or job older than its allowed age; a scheduled run that never came; a reported high-water mark older than allowed, and content unchanged for a declared number of runs (D41). |
 | 3 | Volume: a measurement outside a declared range, or outside a tolerance of its own recent history. |
 | 4 | Vault health: the newest dump older than allowed; an integrity verification overdue or failed; a disagreement between the archive store and the Archivum (D31). |
@@ -577,21 +615,21 @@ consumer asks for it (D40).
 | 8 | Docs and release-notes entry. |
 
 Sign-off: the expectation vocabulary and its configuration layout; default thresholds (*proposed*:
-none — every threshold is declared by the consumer); the verdict levels and their names; where the
-restore drill may run (*proposed*: only a throwaway local instance, never a consumer's server); the
-issue format and labels; the heartbeat's form (*proposed*: a request to a URL the consumer declares, sent
-whatever the verdict); the simulated server the GitHub-issue notifier is tested against (D42); a
-verdict level for an expectation that could not be evaluated (*proposed*: its own non-passing level and
-exit code, never shown as passing); the baseline of a tolerance (*proposed*: the last declared number of
-passing runs, a declared minimum, median-based); a grace period per schedule; when an issue is reopened
-and how a consumer silences an expectation (*proposed*: a recorded, dated silence, like Phase 9's hold);
-further vault-health expectations (*proposed*: a deletion intent without its confirmation, the age of the
-oldest unverified object, the age of the Archivum's own dump, a recording gap); the restore drill's
-safeguards (*proposed*: a disposable instance of the same major version reached only at a local address,
-a role that is no superuser, no owner or privilege statements restored, no credential in the drill's
-environment, a declared largest dump and a non-passing "not drilled" above it); how a notifier's address
-is kept out of the configuration and the logs (*proposed*: the configuration names an environment
-variable, and a logged address is redacted), and how two observations at once avoid opening two issues.
+none — every threshold is declared by the consumer); the names of the verdict levels
+and the exit code of a warning; whether the notifier interface is public; where the restore drill may run
+(*proposed*: only a throwaway local instance, never a consumer's server); the issue format and labels; the heartbeat's form (*proposed*: a request to a URL the consumer declares, sent whatever the
+verdict); the simulated server the GitHub-issue notifier is tested against (D42); a verdict level for an
+expectation that could not be evaluated (*proposed*: its own non-passing level, never shown as passing;
+its exit code is 3, M2); the baseline of a tolerance (*proposed*: the last declared number of passing runs, a
+declared minimum, median-based); a grace period per schedule; when an issue is reopened and how a pause
+is declared (*proposed*: recorded and dated, like Phase 9's hold); further vault-health expectations
+(*proposed*: a deletion intent without its confirmation, the age of the oldest unverified object, the age
+of the Archivum's own dump, a recording gap); the restore drill's safeguards (*proposed*: a disposable
+instance of the same major version reached only at a local address, a role that is no superuser, no owner
+or privilege statements restored, no credential in the drill's environment, a declared largest dump and a
+non-passing "not drilled" above it); how a notifier's address is kept out of the configuration and the
+logs (*proposed*: the configuration names an environment variable, and a logged address is redacted), and
+how two observations at once avoid opening two issues.
 
 ### Phase 6 — First adoption and release
 
@@ -626,7 +664,7 @@ as approved, with no personal data (D14).
 Everything in this section that does not restate an owner decision (D15–D42) is *proposed*: the starting
 position, to be confirmed by the owner in the review of the pull request that added this section or at a
 phase's sign-off. A confirmed item loses its *proposed* mark and is recorded, dated; a confirmed scope
-rule takes a D number and moves to the permanent section. A merge alone confirms none of them. No product
+rule takes a D number and moves to the permanent section. A merge alone confirms none of them. No v0.2
 code is built yet.
 
 ### Scope rules for personal data (P1–P9)
@@ -739,21 +777,25 @@ database that holds personal data (P1).
 
 ### Phase 9 — Retention, deletion and erasure
 
+Extends the declared retention, the recorded deletions and the clean-up Phase 2 already has (H12–H17, H32) to
+personal data; it builds no second deletion path.
+
 | Commit | Content |
 |---|---|
-| 1 | Required retention: a personal-data class without a declared retention is refused; the rule applies to every archived copy. |
-| 2 | Recorded deletion: the record of what was deleted, by which rule, when and in which run, keeping the identifier, checksum and size and no content. |
+| 1 | Required retention: Phase 2's rules (H12–H14) become mandatory for a personal-data class: one without a declared retention is refused, and the rule applies to every archived copy. |
+| 2 | Recorded deletion: Phase 2's deletion record (H15–H17) extended with what a personal-data class needs, still without content. |
 | 3 | Offboarding: a consumer's report that a tenant is offboarded, recorded as a new record; that tenant's copies age out by their declared retention; a dry-run listing of the copies and when each ages out. |
 | 4 | Erasure evidence: per unit of separation (for example a tenant or a database), the copies Ulduar holds or held (those that hold several tenants' data included), their classes, the longest declared retention among them and their deletion records; a key deletion is never counted. |
 | 5 | Docs and release-notes entry. |
 
-Sign-off: the retention classes and the recorded-deletion record; how a consumer reports an offboarded
-tenant (*proposed*: a `mimiron` command and a library call run by the consumer's own job); who may run a
-deletion under the retention credential (D35); the layout of the erasure evidence; whether a consumer can
-declare a hold that suspends ageing out, and how such a hold is recorded and shown in the erasure
-evidence (*proposed*: yes, as a recorded, dated hold the consumer sets and lifts; whether a hold may
-delay an erasure is the consumer's counsel's call). No retention number and no certificate text is
-written here: both stay with the consumer and its counsel.
+Sign-off: the retention classes and what the deletion record gains, including whether deletions and
+checks carry a run's id; how a consumer reports an offboarded tenant (*proposed*: a `mimiron` command and
+a library call run by the consumer's own job); who may run a deletion under the retention credential
+(D35); the layout of the erasure evidence; whether a consumer can declare a hold that suspends ageing
+out, and how such a hold is recorded and shown in the erasure evidence (*proposed*: yes, as a recorded,
+dated hold the consumer sets and lifts; whether a hold may delay an erasure is the consumer's counsel's
+call). No retention number and no certificate text is written here: both stay with the consumer and its
+counsel.
 
 ### Phase 10 — Operations runs and verdicts
 
@@ -762,7 +804,7 @@ written here: both stay with the consumer and its counsel.
 | 1 | Operations jobs as runs: Thorim records a job of a realm with the P8 fields only; command output is not stored (D39). |
 | 2 | Reported restore verification: the outcome of a drill run inside the realm, and whether the application's post-restore step was reported complete. |
 | 3 | Expectations per realm: backup age, a missed schedule, an overdue restore drill, a copy still present past its retention. |
-| 4 | Verdicts for a consumer's console: v0.1's machine-readable verdict (Phase 3) extended with the realm's expectations. |
+| 4 | Verdicts for a consumer's console: v0.1's machine-readable verdict (Phase 3a) extended with the realm's expectations. |
 | 5 | Docs and release-notes entry. |
 
 Sign-off: the fields of an operations run; the contract by which a realm reports a restore verification;
@@ -803,8 +845,7 @@ In no planned release; each is an owner decision when its time comes.
 - Adoption by further consumers once their hosting exists.
 - Column-level lineage; statistical anomaly detection beyond declared ranges and tolerances.
 - More connectors (an HTTP API source, a second database engine); a PostgreSQL version matrix.
-- A connector for a consumer's workflow logs, which expire after 30 days today — unless Phase 3's
-  sign-off takes it into v0.1.
+- A connector for a consumer's workflow logs, which expire after 30 days today.
 - Schema snapshots: the consumer's table and column metadata captured with each dump, and a verdict on
   drift between two snapshots.
 - Storage accounting: archive size and growth per project and class, with an expectation on growth.
@@ -814,4 +855,3 @@ In no planned release; each is an owner decision when its time comes.
 - Connectors that record an orchestrator's or a transformation tool's runs with Thorim.
 - Tracing and metrics in an open telemetry format.
 - A documentation site.
-- A second S3-compatible server in the test services, to test more than one implementation.

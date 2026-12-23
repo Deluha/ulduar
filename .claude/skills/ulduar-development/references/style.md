@@ -53,9 +53,8 @@ Comments explain **why**, not **what**.
 - Help text is a lower-case fragment without a full stop.
 - A destructive subcommand asks for confirmation interactively (default no) and requires `--yes`
   unattended.
-- Exit codes are part of the public surface (ask-first): 0 success, 1 a finding or failure the command
-  exists to report, 2 a usage or environment error.
+- Exit codes are part of the public surface (ask-first): 0 success, 1 a failing verdict, 2 a usage or
+  environment error, 3 could not judge.
 
-The flag table and the exit codes are the starting proposal for the conventions new subcommands follow;
-Phase 3 confirms them at its sign-off, and the subcommands themselves are decided at each phase's sign-off
-(`ROADMAP.md`).
+The flags and exit codes are confirmed (`ROADMAP.md` M1 and M2); the subcommands themselves are decided at
+each phase's sign-off.

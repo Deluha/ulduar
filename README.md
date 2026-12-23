@@ -17,7 +17,7 @@ roadmap phase.
 |---|---|---|
 | **Freya** | Catalog and lineage; its database is the Archivum | 1 |
 | **Hodir** | Cold archive, retention, integrity and restore verification | 2 |
-| **Mimiron** | The `mimiron` CLI, connectors and the GitHub Action | 3 |
+| **Mimiron** | The `mimiron` CLI, connectors and the GitHub Action | 3a, 3b |
 | **Thorim** | Run ledger | 4 |
 | **Algalon** | Monitoring: verdicts and alerts | 5 |
 
