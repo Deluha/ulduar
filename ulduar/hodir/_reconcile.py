@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from ulduar import _ids
+from ulduar import _db, _ids
 from ulduar.errors import ArchivumUnavailable, IntegrityError
 from ulduar.freya import Catalog, Connection
 from ulduar.hodir import _archivum, _layout
@@ -57,7 +57,7 @@ def scan(catalog: Catalog, store: WritingStore, grace_hours: int, scope: str) ->
 
     def read(tx: Connection) -> tuple[datetime, dict[bytes, int]]:
         _archivum.check_scope(tx, project, scope)
-        return _archivum.database_now(tx), dict(_archivum.live_addresses(tx, project.project_id, scope))
+        return _db.database_now(tx), dict(_archivum.live_addresses(tx, project.project_id, scope))
 
     now, live = catalog.transaction(f"Reading the objects of scope {scope} that are registered", read)
     objects = tuple(

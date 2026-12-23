@@ -40,11 +40,13 @@ from tests.conftest import (
     failure,
     ms_ago,
     onboarded,
+    record_rule_over_the_limit,
     recorder_of,
     s3_archive_settings,
     wait_until_blocked,
 )
 from ulduar import _ids
+from ulduar._schema import KEEP_DAYS_MAX
 from ulduar.config import ArchiveSettings, Config
 from ulduar.errors import (
     ArchiveFormatError,
@@ -543,6 +545,7 @@ def test_the_latest_rule_of_a_class_is_the_one_read_back(archivum: Archivum, tmp
         (("alpha", "short", -3), "keep_days -3"),
         (("alpha", "short", True), "keep_days True"),
         (("alpha", "short", 1.5), "keep_days 1.5"),
+        (("alpha", "short", KEEP_DAYS_MAX + 1), "over the limit of 36500 days"),
     ],
 )
 def test_a_bad_argument_is_refused_before_any_sql(
@@ -706,6 +709,41 @@ def test_a_config_without_a_deleter_is_refused_by_a_real_run(
 
 
 # --- apply_retention: a real run ---
+
+
+def store_huge_rule_over_the_limit(archivum: Archivum) -> None:
+    """A rule of class `huge` that keeps 2,000,000,000 days, as recorded before step 4, declared now."""
+    rule_id = _ids.uuid7()
+    record_rule_over_the_limit(
+        archivum,
+        "archive_retention_rule",
+        "INSERT INTO ulduar.archive_retention_rule (project_id, rule_id, event_at, retention_class, keep_days,"
+        " keep_newest, shortening_confirmed) SELECT project_id, %s, %s, 'huge', 2000000000, 1, true"
+        " FROM ulduar.project",
+        (rule_id, _ids.uuid7_time(rule_id)),
+    )
+
+
+def test_the_limit_declared_over_a_rule_stored_over_it_is_no_shortening(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path)
+    store_huge_rule_over_the_limit(archivum)
+    with pytest.raises(UlduarError, match="confirm_shortening=True"):
+        declare_retention(config, "alpha", "huge", KEEP_DAYS_MAX - 1)
+    declared = declare_retention(config, "alpha", "huge", KEEP_DAYS_MAX)
+    assert (declared.keep_days, declared.shortening_confirmed) == (KEEP_DAYS_MAX, False)
+
+
+def test_a_stored_rule_over_the_limit_keeps_its_class_and_stops_no_other(
+    config: Config, archivum: Archivum, tmp_path: Path
+) -> None:
+    due = put(archivum, config, tmp_path, b"due", days=OLD)
+    kept = put(archivum, config, tmp_path, b"kept", days=OLD, retention_class="huge")
+    declare(config, "short", 30)
+    assert declare(config, "longest", KEEP_DAYS_MAX).keep_days == 36_500
+    store_huge_rule_over_the_limit(archivum)
+    run = apply_retention(config, dry_run=False)
+    assert [(d.checksum, o.stage) for d, o in zip(run.due, run.outcomes, strict=True)] == [(due.checksum, "confirmed")]
+    assert store_of(config).head(object_key_of(kept)) is not None
 
 
 def test_a_real_run_deletes_the_due_objects_and_their_manifests_and_records_each_deletion(

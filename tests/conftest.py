@@ -41,6 +41,7 @@ from dev_tools.services import (
     S3_WRITER_SECRET_KEY_VARIABLE,
 )
 from ulduar import _db, _ids
+from ulduar._schema import KEEP_DAYS_MAX
 from ulduar.config import ArchiveSettings, CredentialSettings, load_config
 from ulduar.config import Config as UlduarConfig
 from ulduar.freya import Artifact, install, onboard_project, open_catalog
@@ -398,6 +399,23 @@ def count(archivum: Archivum, query: str, *params: object) -> int:
         row = su.execute(query, params).fetchone()
     assert row is not None
     return int(row[0])
+
+
+def record_rule_over_the_limit(archivum: Archivum, table: str, insert: str, params: tuple[object, ...]) -> None:
+    """Run *insert*, a rule of *table* over the `keep_days` limit, as a row recorded before step 4 set the limit.
+
+    As a superuser, in one transaction: drop the table's limit constraint, insert, and add it again `NOT VALID`,
+    which is how step 4 leaves such a row.
+    """
+    target, constraint = sql.Identifier("ulduar", table), sql.Identifier(f"{table}_keep_days_limit")
+    drop = sql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(target, constraint)
+    add = sql.SQL("ALTER TABLE {} ADD CONSTRAINT {} CHECK (keep_days <= {}) NOT VALID").format(
+        target, constraint, sql.Literal(KEEP_DAYS_MAX)
+    )
+    with archivum.superuser() as su, su.transaction():
+        su.execute(drop)
+        su.execute(insert, params)
+        su.execute(add)
 
 
 def old_artifacts(config: UlduarConfig, *days: int) -> list[uuid.UUID]:

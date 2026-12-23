@@ -81,7 +81,7 @@ def _edge_ids(count: int, record_ids: Sequence[UUID] | None) -> list[UUID]:
     """
     if record_ids is None:
         first = _ids.uuid7()
-        unix_ms = round(_ids.uuid7_time(first).timestamp() * 1000)
+        unix_ms = _ids.unix_ms(_ids.uuid7_time(first))
         return [first, *(_ids.uuid7(unix_ms) for _ in range(count - 1))]
     if len(record_ids) != count:
         raise ValueError(f"record_ids must hold one id per parent: {count} parents, {len(record_ids)} ids")

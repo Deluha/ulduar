@@ -22,6 +22,7 @@ import logging
 from dataclasses import dataclass
 from datetime import timedelta
 
+from ulduar import _db
 from ulduar.config import Config, check_name
 from ulduar.freya import Catalog, Connection, Project, open_catalog
 from ulduar.hodir import _archivum, _layout
@@ -224,5 +225,5 @@ def _still_orphan(tx: Connection, store: WritingStore, project: Project, grace_h
     if _archivum.address_is_live(tx, project.project_id, orphan.scope, orphan.checksum):
         return False
     stored = store.head(_layout.object_key(project.name, orphan.scope, orphan.checksum))
-    cutoff = _archivum.database_now(tx) - timedelta(hours=grace_hours)
+    cutoff = _db.database_now(tx) - timedelta(hours=grace_hours)
     return stored is None or stored.modified < cutoff

@@ -22,8 +22,8 @@ from datetime import datetime, timedelta
 from typing import get_args
 from uuid import UUID
 
-from ulduar import _ids
-from ulduar._schema import lookup_project_id
+from ulduar import _db, _ids
+from ulduar._schema import check_keep_days, lookup_project_id
 from ulduar.config import Config, check_name
 from ulduar.errors import UlduarError
 from ulduar.freya import Catalog, Connection, Project, ledger_transaction, open_catalog
@@ -47,13 +47,10 @@ logger = logging.getLogger(__name__)
 _STAGES = get_args(Stage)
 
 
-def _check_int(argument: str, value: int | None, minimum: int, *, allow_none: bool = False) -> None:
-    """`ValueError` unless *value* is an integer (a bool is not one) of at least *minimum*, or None when allowed."""
-    if value is None and allow_none:
-        return
-    if value is None or isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        wanted = "a positive integer or None" if allow_none else f"an integer of at least {minimum}"
-        raise ValueError(f"{argument} {value!r} must be {wanted}")
+def _check_int(argument: str, value: int, minimum: int) -> None:
+    """`ValueError` unless *value* is an integer (a bool is not one) of at least *minimum*."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{argument} {value!r} must be an integer of at least {minimum}")
 
 
 def _shortens(current: LatestRule | None, keep_days: int | None, keep_newest: int) -> bool:
@@ -78,6 +75,7 @@ def declare_retention(
     confirm_shortening: bool = False,
 ) -> ArchiveRetentionRule:
     """Append a rule: *retention_class* of *project* is kept *keep_days* days (None: for ever), as the ledger role.
+    More than 36,500 days (100 years) is a `ValueError`.
 
     The latest rule of a class wins. *keep_newest* of a dataset's newest registrations (default 1) are never
     deleted by age alone. A rule that keeps objects for less time than the class does now (no rule is for ever; a
@@ -87,7 +85,7 @@ def declare_retention(
     """
     check_name(project, "project")
     check_name(retention_class, "retention class")
-    _check_int("keep_days", keep_days, 1, allow_none=True)
+    check_keep_days(keep_days)
     _check_int("keep_newest", keep_newest, 0)
     rule_id = _ids.uuid7()
     what = f"Declaring retention class {retention_class} of project {project}"
@@ -180,7 +178,7 @@ def _read_due(tx: Connection, project_id: UUID, scope: str | None) -> list[DueAd
     return due_addresses(
         _archivum.live_registrations(tx, project_id, scope),
         _archivum.latest_rules(tx, project_id),
-        _archivum.database_now(tx),
+        _db.database_now(tx),
     )
 
 

@@ -30,6 +30,7 @@ from ulduar._schema import (
     RedactionHistory,
     RedactionReason,
     RetentionHistory,
+    capped_keep_days,
 )
 from ulduar.config import NAME_PATTERN, check_name
 from ulduar.errors import ArchiveFormatError
@@ -504,7 +505,7 @@ class HistoryRetentionRecord:
                 project=_name(fields["project"], "project"),
                 history=cast(RetentionHistory, _choice(fields["history"], "history", HISTORIES)),
                 rule_id=_uuid7(fields["rule_id"], "rule_id"),
-                keep_days=_optional(fields["keep_days"], lambda v: _integer(v, "keep_days", 1)),
+                keep_days=_optional(fields["keep_days"], _keep_days),
                 rule_event_at=_event_at(fields["rule_event_at"], "rule_event_at"),
                 cutoff=_event_at(fields["cutoff"], "cutoff", micro=True),
                 rows_removed=_integer(fields["rows_removed"], "rows_removed", 0),
@@ -577,6 +578,11 @@ def _integer(value: object, field: str, minimum: int) -> int:
     if type(value) is not int or value < minimum:
         raise _bad(field, f"an integer of at least {minimum}")
     return value
+
+
+def _keep_days(value: object) -> int:
+    """A record written before the limit may hold more; it is read as the limit."""
+    return capped_keep_days(_integer(value, "keep_days", 1))
 
 
 def _choice(value: object, field: str, allowed: tuple[str, ...]) -> str:

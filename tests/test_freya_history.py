@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import logging
 import os
 import re
 import threading
+import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -27,11 +31,12 @@ from tests.conftest import (
     old_artifacts,
     onboarded,
     partition_exists,
+    record_rule_over_the_limit,
     recorder_of,
     wait_until_blocked,
 )
 from ulduar import _db, _ids
-from ulduar._schema import HISTORIES
+from ulduar._schema import HISTORIES, KEEP_DAYS_MAX
 from ulduar.config import Config
 from ulduar.errors import (
     ArchivumUnavailable,
@@ -55,7 +60,13 @@ from ulduar.freya import (
     reapply_removals,
     redact,
 )
-from ulduar.freya.history import MAINTENANCE_SETTING, retention_lock_name
+from ulduar.freya.history import (
+    MAINTENANCE_SETTING,
+    _ledger_connections,
+    _limited_rules,
+    _run_rules,
+    retention_lock_name,
+)
 
 OLD_DAYS = 200
 OLDER_DAYS = 300
@@ -253,6 +264,9 @@ def test_declaring_validates_its_arguments_and_the_project(archivum: Archivum, t
     for keep_days in (0, -1, True, 1.5):
         with pytest.raises(ValueError, match="keep_days"):
             declare_history_retention(config, "alpha", "artifact", keep_days)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="over the limit of 36500 days"):
+        declare_history_retention(config, "alpha", "artifact", KEEP_DAYS_MAX + 1)
+    assert declare_history_retention(config, "alpha", "artifact", KEEP_DAYS_MAX).keep_days == 36_500
     with pytest.raises(ValueError, match="'dataset'"):
         declare_history_retention(config, "alpha", "dataset", 30)  # type: ignore[arg-type]
     with pytest.raises(UnknownRecordError, match="Project nowhere"):
@@ -266,10 +280,13 @@ def test_a_dry_run_counts_the_rows_a_rule_would_remove_and_removes_nothing(archi
     config = onboarded(archivum, tmp_path)
     old_artifacts(config, OLD_DAYS, OLDER_DAYS, 1)
     rule = declare_history_retention(config, "alpha", "artifact", 30)
-    now = datetime.now(UTC)
-    [result] = apply_history_retention(config, now=now)
-    assert result == RetentionResult("alpha", "artifact", rule.rule_id, now - timedelta(days=30), 2, True)
-    assert apply_history_retention(config, dry_run=True, now=now) == [result]
+    before = database_time(archivum)
+    [result] = apply_history_retention(config)
+    [again] = apply_history_retention(config, dry_run=True)
+    after = database_time(archivum)
+    assert result == RetentionResult("alpha", "artifact", rule.rule_id, result.cutoff, 2, True)
+    assert again == dataclasses.replace(result, cutoff=again.cutoff)
+    assert before - timedelta(days=30) <= result.cutoff <= again.cutoff <= after - timedelta(days=30)
     assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 3
     assert count(archivum, "SELECT count(*) FROM ulduar.history_retention_action") == 0
 
@@ -279,9 +296,10 @@ def test_applying_removes_only_the_old_rows_of_the_projects_with_a_rule(archivum
     [alpha_older, alpha_old, alpha_new] = old_artifacts(alpha, OLDER_DAYS, OLD_DAYS, 1)
     [beta_older] = old_artifacts(beta, OLDER_DAYS)
     rule = declare_history_retention(alpha, "alpha", "artifact", 30)
-    now = datetime.now(UTC)
-    [result] = apply_history_retention(alpha, dry_run=False, now=now)
-    assert result == RetentionResult("alpha", "artifact", rule.rule_id, now - timedelta(days=30), 2, False)
+    before = database_time(archivum)
+    [result] = apply_history_retention(alpha, dry_run=False)
+    assert before <= result.cutoff + timedelta(days=30) <= database_time(archivum)
+    assert result == RetentionResult("alpha", "artifact", rule.rule_id, result.cutoff, 2, False)
     with open_catalog(alpha) as catalog:
         assert [a.artifact_id for a in catalog.find_artifacts()] == [alpha_new]
     with open_catalog(beta) as catalog:
@@ -292,7 +310,7 @@ def test_applying_removes_only_the_old_rows_of_the_projects_with_a_rule(archivum
             " a.event_at = uuid_extract_timestamp(a.action_id)"
             " FROM ulduar.history_retention_action a JOIN ulduar.project p USING (project_id)"
         ).fetchall()
-    assert action == [(rule.rule_id, "artifact", now - timedelta(days=30), 2, "alpha", True)]
+    assert action == [(rule.rule_id, "artifact", result.cutoff, 2, "alpha", True)]
     assert (
         count(archivum, "SELECT count(*) FROM ulduar.artifact WHERE artifact_id = ANY(%s)", [alpha_older, alpha_old])
         == 0
@@ -351,11 +369,6 @@ def test_the_latest_rule_wins_and_keep_for_ever_stops_retention(archivum: Archiv
     assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 2
 
 
-def test_apply_needs_a_timezone_aware_now(archivum: Archivum, tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="timezone-aware"):
-        apply_history_retention(archivum.config(tmp_path), now=datetime(2030, 1, 1))  # noqa: DTZ001
-
-
 def project_id_of(archivum: Archivum, project: str) -> uuid.UUID:
     with archivum.superuser() as su:
         row = su.execute("SELECT project_id FROM ulduar.project WHERE name = %s", (project,)).fetchone()
@@ -366,6 +379,13 @@ def project_id_of(archivum: Archivum, project: str) -> uuid.UUID:
 def artifacts_of(archivum: Archivum, project: str) -> int:
     query = "SELECT count(*) FROM ulduar.artifact WHERE project_id = %s"
     return count(archivum, query, project_id_of(archivum, project))
+
+
+def database_time(archivum: Archivum) -> datetime:
+    with archivum.superuser() as su:
+        row = su.execute("SELECT now()").fetchone()
+    assert row is not None
+    return row[0]
 
 
 def projects_with_old_artifacts(archivum: Archivum, tmp_path: Path, *days: int, lock_timeout_s: int) -> list[Config]:
@@ -428,13 +448,29 @@ def test_a_rule_and_the_partition_drop_failing_together_are_both_named(archivum:
     assert message.endswith("; applied: project beta artifact 1 row(s)")
 
 
-def test_a_lost_connection_stops_retention_and_says_what_was_applied(archivum: Archivum, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("login", "ending", "left"),
+    [
+        ("LOGIN", "; applied: project alpha artifact 1 row(s), project gamma artifact 1 row(s)", [0, 1, 0]),
+        (
+            "NOLOGIN",
+            "; the connection was lost, 1 not tried; the emptied partitions were not dropped"
+            "; applied: project alpha artifact 1 row(s)",
+            [0, 1, 1],
+        ),
+    ],
+    ids=["reconnects", "cannot reconnect"],
+)
+def test_after_a_lost_connection_retention_goes_on_when_it_can_connect_again(
+    archivum: Archivum, tmp_path: Path, login: str, ending: str, left: list[int]
+) -> None:
     alpha, _, _ = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, OLD_DAYS, OLD_DAYS, lock_timeout_s=30)
     lock = retention_lock_name(project_id_of(archivum, "beta"), "artifact")
     with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=1) as pool:
         holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
         applying = pool.submit(apply_history_retention, alpha, dry_run=False)
         wait_until_blocked(archivum)
+        holder.execute(sql.SQL("ALTER ROLE {} {}").format(sql.Identifier(archivum.ledger_role), sql.SQL(login)))
         holder.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
             " WHERE datname = current_database() AND wait_event_type = 'Lock'"
@@ -443,8 +479,225 @@ def test_a_lost_connection_stops_retention_and_says_what_was_applied(archivum: A
             applying.result(timeout=60)
     message = str(caught.value)
     assert message.startswith("Retention failed for 1 of 3 histories, first artifact of project beta — ")
-    assert message.endswith("; the connection was lost, 1 not tried; applied: project alpha artifact 1 row(s)")
-    assert [artifacts_of(archivum, p) for p in ("alpha", "beta", "gamma")] == [0, 1, 1]
+    assert message.endswith(ending)
+    assert [artifacts_of(archivum, p) for p in ("alpha", "beta", "gamma")] == left
+
+
+def run_losing_the_connection(
+    archivum: Archivum, config: Config, *, after: int, dry_run: bool
+) -> list[RetentionResult]:
+    """A retention run whose connection is closed before the rule at position *after*, with no rule having failed.
+
+    Through the public call a connection is only found closed by a rule that fails on it, so this runs the loop
+    itself, over the real connections: the one in use is closed and the role can no longer log in.
+    """
+    with _ledger_connections(config, "applying retention") as live:
+        with _db.translated_transaction(live(), config.archivum, "Reading the retention rules") as tx:
+            rules = _limited_rules(tx)
+            now = _db.database_now(tx)
+        handed = itertools.count()
+
+        def closing() -> psycopg.Connection:
+            if next(handed) == after:
+                with archivum.superuser() as su:
+                    su.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(archivum.ledger_role)))
+                live().close()
+            return live()
+
+        return _run_rules(closing, config.archivum, rules, now, dry_run=dry_run)
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "real run"])
+@pytest.mark.parametrize("after", [0, 1], ids=["before any rule", "after one rule"])
+def test_a_run_that_cannot_reconnect_is_an_error_even_when_no_rule_failed(
+    archivum: Archivum, tmp_path: Path, caplog: pytest.LogCaptureFixture, after: int, dry_run: bool
+) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLDER_DAYS, OLD_DAYS, lock_timeout_s=30)
+    caplog.set_level(logging.INFO, logger="ulduar.freya.history")
+    with pytest.raises(ArchivumUnavailable) as caught:
+        run_losing_the_connection(archivum, alpha, after=after, dry_run=dry_run)
+    message = str(caught.value)
+    head = "Retention dry run stopped: " if dry_run else "Retention stopped: "
+    done = "counted" if dry_run else "applied"
+    listed = "project alpha artifact 1 row(s)" if after else "nothing"
+    assert message.startswith(f"{head}Connecting to the Archivum failed: ")
+    assert f"; the connection was lost, {2 - after} of 2 histories not tried" in message
+    assert message.endswith(f"; {done}: {listed}")
+    assert ("; the emptied partitions were not dropped" in message) == (bool(after) and not dry_run)
+    assert str(caught.value.__cause__).startswith("Connecting to the Archivum failed: ")
+    assert type(caught.value.__cause__) is ArchivumUnavailable
+    assert not any("nothing to apply" in r.getMessage() for r in caplog.records)
+    assert artifacts_of(archivum, "alpha") == (0 if after and not dry_run else 1)
+    assert partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))
+
+
+@pytest.mark.parametrize("slow", ["beta", "gamma"], ids=["in the middle", "last"])
+def test_a_rule_over_the_call_budget_does_not_stop_the_others_or_the_partition_drop(
+    archivum: Archivum, tmp_path: Path, slow: str
+) -> None:
+    projects = ("alpha", "beta", "gamma")
+    alpha, _, _ = projects_with_old_artifacts(archivum, tmp_path, OLDER_DAYS, OLD_DAYS, OLD_DAYS, lock_timeout_s=30)
+    budgeted = dataclasses.replace(alpha, archivum=dataclasses.replace(alpha.archivum, call_budget_s=2))
+    lock = retention_lock_name(project_id_of(archivum, slow), "artifact")
+    with archivum.superuser() as holder, holder.transaction():
+        holder.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
+        with pytest.raises(ArchivumUnavailable) as caught:
+            apply_history_retention(budgeted, dry_run=False)
+    message = str(caught.value)
+    assert message.startswith(f"Retention failed for 1 of 3 histories, first artifact of project {slow} — ")
+    assert "transaction timeout" in message  # the server closed the connection
+    applied = ", ".join(f"project {p} artifact 1 row(s)" for p in projects if p != slow)
+    assert message.endswith(f"; applied: {applied}")
+    assert [artifacts_of(archivum, p) for p in projects] == [int(p == slow) for p in projects]
+    assert not partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))
+
+
+def test_a_reconnect_refused_for_the_partition_drop_says_the_partitions_were_not_dropped(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLDER_DAYS, OLD_DAYS, lock_timeout_s=30)
+    budgeted = dataclasses.replace(alpha, archivum=dataclasses.replace(alpha.archivum, call_budget_s=2))
+    lock = retention_lock_name(project_id_of(archivum, "beta"), "artifact")  # the last rule
+    with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+        applying = pool.submit(apply_history_retention, budgeted, dry_run=False)
+        wait_until_blocked(archivum)
+        holder.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(archivum.ledger_role)))
+        with pytest.raises(ArchivumUnavailable) as caught:
+            applying.result(timeout=60)
+    message = str(caught.value)
+    assert message.startswith("Retention failed for 1 of 2 histories, first artifact of project beta — ")
+    assert "; the emptied partitions were not dropped; Connecting to the Archivum failed: " in message
+    assert message.endswith("; applied: project alpha artifact 1 row(s)")
+    assert partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))
+
+
+def test_a_reconnect_refused_for_the_drop_alone_says_the_partitions_were_not_dropped(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLDER_DAYS, OLD_DAYS, lock_timeout_s=30)
+    with pytest.raises(ArchivumUnavailable) as caught:
+        run_losing_the_connection(archivum, alpha, after=2, dry_run=False)  # after both rules
+    message = str(caught.value)
+    assert message.startswith("Connecting to the Archivum failed: ")
+    assert message.endswith(
+        "; the emptied partitions were not dropped"
+        "; applied: project alpha artifact 1 row(s), project beta artifact 1 row(s)"
+    )
+    assert partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))
+
+
+@pytest.mark.parametrize("skew_days", [3650, -3650], ids=["client ahead", "client behind"])
+def test_the_client_clock_has_no_say_in_what_is_deleted(
+    archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skew_days: int
+) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, 1, lock_timeout_s=5)
+    old_artifacts(alpha, 1)
+    skew, real_time_ns = timedelta(days=skew_days), time.time_ns
+
+    class SkewedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[no-untyped-def, override]
+            return datetime.now(tz) + skew
+
+    monkeypatch.setattr("ulduar.freya.history.datetime", SkewedDatetime)
+    monkeypatch.setattr(time, "time_ns", lambda: real_time_ns() + skew // timedelta(microseconds=1) * 1000)
+    before = database_time(archivum)
+    first, second = apply_history_retention(alpha, dry_run=False)
+    assert [(r.project, r.rows) for r in (first, second)] == [("alpha", 1), ("beta", 0)]
+    assert first.cutoff == second.cutoff  # one time for the whole run
+    assert before <= first.cutoff + timedelta(days=30) <= database_time(archivum)
+    assert (artifacts_of(archivum, "alpha"), artifacts_of(archivum, "beta")) == (1, 1)
+
+
+def store_artifact_rule_over_the_limit(archivum: Archivum) -> None:
+    """An artifact rule of project alpha that keeps 2,000,000,000 days, as recorded before step 4, declared now."""
+    rule_id = _ids.uuid7()
+    record_rule_over_the_limit(
+        archivum,
+        "history_retention_rule",
+        "INSERT INTO ulduar.history_retention_rule (project_id, rule_id, event_at, history, keep_days)"
+        " VALUES (%s, %s, %s, 'artifact', 2000000000)",
+        (project_id_of(archivum, "alpha"), rule_id, _ids.uuid7_time(rule_id)),
+    )
+
+
+def test_a_stored_rule_over_the_limit_removes_nothing_and_stops_no_other(archivum: Archivum, tmp_path: Path) -> None:
+    alpha, beta = onboarded(archivum, tmp_path, "alpha"), onboarded(archivum, tmp_path, "beta")
+    old_artifacts(alpha, OLDER_DAYS)
+    old_artifacts(beta, OLDER_DAYS)
+    store_artifact_rule_over_the_limit(archivum)
+    declare_history_retention(beta, "beta", "artifact", 30)
+    for dry_run in (True, False):
+        before = database_time(archivum)
+        results = apply_history_retention(alpha, dry_run=dry_run)
+        assert [(r.project, r.rows) for r in results] == [("alpha", 0), ("beta", 1)]
+        assert results[0].cutoff >= before - timedelta(days=KEEP_DAYS_MAX)
+    assert (artifacts_of(archivum, "alpha"), artifacts_of(archivum, "beta")) == (1, 0)
+
+
+# --- a dry run goes on past a rule that fails ---
+
+
+def with_three_rules(archivum: Archivum, tmp_path: Path, lock_timeout_s: int) -> Config:
+    """Project alpha with 30 day rules, taken in the order `archive_check`, `artifact`, `lineage_edge`.
+
+    It has one old artifact, and empty partitions older than that, which only a real run drops.
+    """
+    config = onboarded(archivum, tmp_path, lock_timeout_s=lock_timeout_s)
+    old_artifacts(config, OLD_DAYS)
+    with archivum.superuser() as su:
+        su.execute("SELECT ulduar.ensure_partitions(%s, 0)", (datetime.now(UTC) - timedelta(days=OLDER_DAYS),))
+    for history in ("archive_check", "artifact", "lineage_edge"):
+        declare_history_retention(config, "alpha", history, 30)  # type: ignore[arg-type]
+    return config
+
+
+COUNTED_AFTER = "; counted: project alpha artifact 1 row(s), project alpha lineage_edge 0 row(s)"
+
+
+def test_a_dry_run_counts_the_other_rules_when_one_fails(archivum: Archivum, tmp_path: Path) -> None:
+    config = with_three_rules(archivum, tmp_path, lock_timeout_s=1)
+    with archivum.superuser() as holder, holder.transaction():
+        holder.execute("LOCK TABLE ulduar.archive_check IN ACCESS EXCLUSIVE MODE")
+        with pytest.raises(ArchivumUnavailable) as caught:
+            apply_history_retention(config)
+    message = str(caught.value)
+    head = "Retention dry run failed for 1 of 3 histories, first archive_check of project alpha — "
+    assert message.startswith(head) and message.endswith(COUNTED_AFTER)
+    assert "applied" not in message
+    assert type(caught.value.__cause__) is ArchivumUnavailable
+    assert artifacts_of(archivum, "alpha") == 1
+    assert partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))
+
+
+@pytest.mark.parametrize(
+    ("login", "ending"),
+    [("LOGIN", COUNTED_AFTER), ("NOLOGIN", "; the connection was lost, 2 not tried; counted: nothing")],
+    ids=["reconnects", "cannot reconnect"],
+)
+def test_after_a_lost_connection_a_dry_run_goes_on_when_it_can_connect_again(
+    archivum: Archivum, tmp_path: Path, login: str, ending: str
+) -> None:
+    config = with_three_rules(archivum, tmp_path, lock_timeout_s=30)
+    with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        with holder.transaction():
+            holder.execute("LOCK TABLE ulduar.archive_check IN ACCESS EXCLUSIVE MODE")
+            counting = pool.submit(apply_history_retention, config)
+            wait_until_blocked(archivum)
+            with archivum.superuser() as other:
+                role = sql.Identifier(archivum.ledger_role)
+                other.execute(sql.SQL("ALTER ROLE {} {}").format(role, sql.SQL(login)))
+                other.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            with pytest.raises(ArchivumUnavailable) as caught:
+                counting.result(timeout=60)
+    message = str(caught.value)
+    assert message.startswith("Retention dry run failed for 1 of 3 histories, first archive_check of project alpha")
+    assert message.endswith(ending)
+    assert artifacts_of(archivum, "alpha") == 1
 
 
 # --- redaction ---
@@ -618,12 +871,16 @@ def test_a_history_retention_action_is_reapplied_with_its_rule_and_its_original_
         assert old not in [a.artifact_id for a in catalog.find_artifacts()]
     assert reapply_removals(config, [first, second]) == ReapplyResult(1, 1, 0)
     with archivum.superuser() as su:
-        rules = su.execute("SELECT rule_id, history, keep_days, event_at FROM ulduar.history_retention_rule").fetchall()
+        rules = su.execute(
+            "SELECT rule_id, history, keep_days, event_at FROM ulduar.history_retention_rule ORDER BY recorded_at"
+        ).fetchall()
         actions = su.execute(
             "SELECT action_id, event_at, rule_id, history, cutoff, rows_removed FROM ulduar.history_retention_action"
             " ORDER BY action_id"
         ).fetchall()
-    assert rules == [(first.rule_id, "artifact", 100, first.rule_event_at)]  # restored once, shared by both actions
+    [restored, appended] = rules  # restored once, shared by both actions
+    assert restored == (first.rule_id, "artifact", 100, first.rule_event_at)
+    assert appended[1:3] == ("artifact", None)
     assert actions == [
         (a.action_id, a.event_at, a.rule_id, a.history, a.cutoff, a.rows_removed)
         for a in sorted((first, second), key=lambda a: a.action_id)
@@ -649,6 +906,134 @@ def test_a_restored_rule_never_replaces_a_later_rule_as_the_one_in_force(archivu
     assert result.rule_id == found[2][1]
     assert reapply_removals(config, [older]) == ReapplyResult(0, 1, 0)
     assert len(rules()) == 3  # nothing more is appended once the action is present
+
+
+def test_a_restored_rule_deletes_nothing_until_retention_is_declared_again(
+    archivum: Archivum, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = onboarded(archivum, tmp_path)
+    old_artifacts(config, 300)
+    caplog.set_level(logging.INFO, logger="ulduar.freya.history")
+    action = removal_action(100, rows_removed=1)
+    assert reapply_removals(config, [action]) == ReapplyResult(1, 0, 0)
+    assert artifacts_of(archivum, "alpha") == 0  # the action itself removes what it removed
+    old_artifacts(config, OLD_DAYS)
+    assert apply_history_retention(config, dry_run=False) == []
+    assert artifacts_of(archivum, "alpha") == 1
+    logged = f"restored retention rule {action.rule_id}: artifact keeps for ever until declared again"
+    assert logged in [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    declare_history_retention(config, "alpha", "artifact", 100)
+    assert [r.rows for r in apply_history_retention(config, dry_run=False)] == [1]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["older first", "newer first"])
+@pytest.mark.parametrize("declared", [None, "before", "between"])
+def test_rules_restored_in_a_row_leave_only_a_declared_rule_in_force(
+    archivum: Archivum, tmp_path: Path, order: tuple[int, int], declared: str | None
+) -> None:
+    config = onboarded(archivum, tmp_path)
+    actions = [removal_action(10, 0, rule_id=_ids.uuid7(ms_ago(days))) for days in (60, 40)]
+    first, second = (actions[i] for i in order)
+    if declared == "before":
+        declare_history_retention(config, "alpha", "artifact", 30)
+    assert reapply_removals(config, [first]) == ReapplyResult(1, 0, 0)
+    if declared == "between":
+        declare_history_retention(config, "alpha", "artifact", 30)
+    assert reapply_removals(config, [second]) == ReapplyResult(1, 0, 0)
+    old_artifacts(config, 50, 20)  # a restored 10 days would take both, the declared 30 days only the older
+    assert [r.rows for r in apply_history_retention(config)] == ([] if declared is None else [1])
+    rules = count(archivum, "SELECT count(*) FROM ulduar.history_retention_rule")
+    assert reapply_removals(config, [first, second]) == ReapplyResult(0, 2, 0)
+    assert count(archivum, "SELECT count(*) FROM ulduar.history_retention_rule") == rules
+
+
+def declared_days_ago(archivum: Archivum, days: int, keep_days: int) -> tuple[uuid.UUID, datetime]:
+    """An artifact rule of project alpha declared *days* ago, written by superuser; its id and time."""
+    rule_id = _ids.uuid7(ms_ago(days))
+    declared_at = _ids.uuid7_time(rule_id)
+    with archivum.superuser() as su:
+        su.execute(
+            "INSERT INTO ulduar.history_retention_rule (project_id, rule_id, event_at, history, keep_days)"
+            " VALUES (%s, %s, %s, 'artifact', %s)",
+            (project_id_of(archivum, "alpha"), rule_id, declared_at, keep_days),
+        )
+    return rule_id, declared_at
+
+
+def rule_in_force(archivum: Archivum) -> tuple[uuid.UUID, int | None, datetime]:
+    """The id, `keep_days` and time of the artifact rule recorded last."""
+    with archivum.superuser() as su:
+        row = su.execute(
+            "SELECT rule_id, keep_days, event_at FROM ulduar.history_retention_rule"
+            " WHERE history = 'artifact' ORDER BY recorded_at DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None
+    return row
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["older first", "newer first"])
+def test_restores_around_a_declared_rule_keep_for_ever_in_every_order(
+    archivum: Archivum, tmp_path: Path, order: tuple[int, int]
+) -> None:
+    config = onboarded(archivum, tmp_path)
+    declared_days_ago(archivum, 50, 10)
+    actions = [removal_action(100, 0, rule_id=_ids.uuid7(ms_ago(days))) for days in (60, 40)]
+    for position in order:
+        assert reapply_removals(config, [actions[position]]) == ReapplyResult(1, 0, 0)
+    old_artifacts(config, 50, 20)
+    assert rule_in_force(archivum)[1] is None
+    assert apply_history_retention(config, dry_run=False) == []
+    assert artifacts_of(archivum, "alpha") == 2
+    declared = declare_history_retention(config, "alpha", "artifact", 30)
+    [result] = apply_history_retention(config)
+    assert (result.rule_id, result.rows) == (declared.rule_id, 1)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["older first", "newer first"])
+def test_restores_of_rules_older_than_the_one_in_force_leave_it_in_force_with_its_own_time(
+    archivum: Archivum, tmp_path: Path, order: tuple[int, int]
+) -> None:
+    config = onboarded(archivum, tmp_path)
+    rule_id, declared_at = declared_days_ago(archivum, 50, 30)
+    actions = [removal_action(100, 0, rule_id=_ids.uuid7(ms_ago(days))) for days in (60, 55)]
+    for position in order:
+        assert reapply_removals(config, [actions[position]]) == ReapplyResult(1, 0, 0)
+        copy_id, keep_days, event_at = rule_in_force(archivum)
+        assert (keep_days, event_at) == (30, declared_at) and copy_id != rule_id
+    old_artifacts(config, 50, 20)
+    assert [r.rows for r in apply_history_retention(config)] == [1]
+    declared = declare_history_retention(config, "alpha", "artifact", 10)
+    [result] = apply_history_retention(config)
+    assert (result.rule_id, result.rows) == (declared.rule_id, 2)
+
+
+def test_a_restore_repeats_a_stored_rule_over_the_limit_as_the_limit(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path)
+    store_artifact_rule_over_the_limit(archivum)
+    _, _, declared_at = rule_in_force(archivum)
+    older = removal_action(10, 0, rule_id=_ids.uuid7(ms_ago(40)))
+    assert reapply_removals(config, [older]) == ReapplyResult(1, 0, 0)
+    assert rule_in_force(archivum)[1:] == (KEEP_DAYS_MAX, declared_at)
+
+
+@pytest.mark.parametrize(
+    ("project", "history"),
+    [("beta", "artifact"), ("alpha", "lineage_edge")],
+    ids=["another project", "another history"],
+)
+def test_a_restore_looks_only_at_the_rules_of_its_own_project_and_history(
+    archivum: Archivum, tmp_path: Path, project: str, history: str
+) -> None:
+    configs = {name: onboarded(archivum, tmp_path, name) for name in ("alpha", "beta")}
+    declare_history_retention(configs[project], project, history, 30)  # type: ignore[arg-type]
+    assert reapply_removals(configs["alpha"], [removal_action(10, 0)]) == ReapplyResult(1, 0, 0)
+    with archivum.superuser() as su:
+        rules = su.execute(
+            "SELECT keep_days FROM ulduar.history_retention_rule WHERE project_id = %s AND history = 'artifact'"
+            " ORDER BY recorded_at",
+            (project_id_of(archivum, "alpha"),),
+        ).fetchall()
+    assert rules == [(10,), (None,)]  # nothing declared elsewhere is repeated here
 
 
 def test_reapplying_refuses_an_unknown_project_and_anything_that_is_not_a_removal(
@@ -680,6 +1065,7 @@ def test_a_bad_removal_is_refused_before_any_sql_and_nothing_is_applied(archivum
         (dataclasses.replace(valid, redaction_id=not_v7), str(not_v7)),
         (removal_action(10, 0, history="dataset"), "History 'dataset' is not one of"),
         (dataclasses.replace(removal_action(10, 0), keep_days=0), "keep_days 0 must be a positive integer or None"),
+        (dataclasses.replace(removal_action(10, 0), keep_days=KEEP_DAYS_MAX + 1), "over the limit of 36500 days"),
         (dataclasses.replace(removal_action(10, 0), action_id=not_v7), str(not_v7)),
         (dataclasses.replace(removal_action(10, 0), rule_id=not_v7), str(not_v7)),
     ]
@@ -1064,16 +1450,15 @@ def test_an_artifact_whose_object_is_archived_does_not_age_out_until_a_deletion_
     [archived, plain, recent] = old_artifacts(config, OLDER_DAYS, OLD_DAYS, 1)
     register_archived(config, [archived, recent])
     rule = declare_history_retention(config, "alpha", "artifact", 30)
-    now = datetime.now(UTC)
-    [result] = apply_history_retention(config, now=now)
+    [result] = apply_history_retention(config)
     assert (result.rule_id, result.rows) == (rule.rule_id, 1)  # only the one never archived
-    [result] = apply_history_retention(config, dry_run=False, now=now)
+    [result] = apply_history_retention(config, dry_run=False)
     assert result.rows == 1
     with open_catalog(config) as catalog:
         assert {a.artifact_id for a in catalog.find_artifacts()} == {archived, recent}
     assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 2
     confirm_deletion(config)
-    [result] = apply_history_retention(config, dry_run=False, now=now)
+    [result] = apply_history_retention(config, dry_run=False)
     assert result.rows == 1  # the old one, its object gone: its registration goes with it
     with open_catalog(config) as catalog:
         assert [a.artifact_id for a in catalog.find_artifacts()] == [recent]
@@ -1144,3 +1529,104 @@ def test_the_histories_that_age_out_are_the_ones_the_schema_accepts(archivum: Ar
         ).fetchone()
     assert row is not None
     assert sorted(re.findall(r"'([a-z_]+)'", row[0])) == sorted(HISTORIES)
+
+
+# --- a registration and artifact retention take turns (step 4) ---
+
+REGISTER = "INSERT INTO ulduar.archive_registration (project_id, scope, artifact_id, event_at) VALUES (%s, %s, %s, %s)"
+
+
+def registration_params(config: Config, artifact_id: uuid.UUID) -> tuple[object, ...]:
+    """The values of `REGISTER` for *artifact_id*, taken from its id: the artifact row is not read."""
+    with open_catalog(config) as catalog:
+        return catalog.project.project_id, catalog.scope, artifact_id, _ids.uuid7_time(artifact_id)
+
+
+def register_by_id(config: Config, artifact_id: uuid.UUID) -> None:
+    """Register *artifact_id* as the recording role does, in a transaction of its own."""
+    params = registration_params(config, artifact_id)
+    with open_catalog(config) as catalog:
+        catalog.transaction("Registering a test object", lambda tx: tx.execute(REGISTER, params))
+
+
+@contextmanager
+def registration_open(config: Config, artifact_id: uuid.UUID) -> Iterator[None]:
+    """A recording role's registration of *artifact_id* that stays uncommitted until the block ends."""
+    assert config.archivum.dsn_env
+    params = registration_params(config, artifact_id)
+    with _db.open_connection(config.archivum.dsn_env, config.archivum) as conn:
+        with _db.transaction(conn, config.archivum) as tx:
+            tx.execute(REGISTER, params)
+            yield
+
+
+def test_holding_the_artifact_retention_lock_by_name_blocks_a_registration(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path, lock_timeout_s=30)
+    [artifact] = old_artifacts(config, OLD_DAYS)
+    lock = retention_lock_name(count_project_id(archivum), "artifact")
+    with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+        registering = pool.submit(register_by_id, config, artifact)
+        wait_until_blocked(archivum)
+        assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 0
+        holder.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock,))
+        registering.result(timeout=30)
+    assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 1
+
+
+def test_a_registration_waiting_for_artifact_retention_is_refused_once_the_artifact_is_deleted(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = onboarded(archivum, tmp_path, lock_timeout_s=30)
+    [artifact] = old_artifacts(config, OLD_DAYS)
+    declare_history_retention(config, "alpha", "artifact", 30)
+    with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=2) as pool:
+        with holder.transaction():
+            holder.execute("LOCK TABLE ulduar.history_retention_action IN SHARE MODE")
+            applying = pool.submit(apply_history_retention, config, dry_run=False)
+            wait_until_blocked(archivum)  # it holds its lock, has deleted the artifact and waits to record that
+            registering = pool.submit(register_by_id, config, artifact)
+            wait_until_blocked(archivum, 2)  # the delete is uncommitted: only the lock keeps the registration out
+        [result] = applying.result(timeout=60)
+        with pytest.raises(UnknownRecordError):
+            registering.result(timeout=60)
+    assert result.rows == 1
+    assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 0
+    assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 0
+
+
+def test_artifact_retention_waits_for_a_registration_in_progress_and_keeps_the_artifact(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = onboarded(archivum, tmp_path, lock_timeout_s=30)
+    [artifact] = old_artifacts(config, OLD_DAYS)
+    declare_history_retention(config, "alpha", "artifact", 30)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with registration_open(config, artifact):
+            applying = pool.submit(apply_history_retention, config, dry_run=False)
+            wait_until_blocked(archivum)
+        [result] = applying.result(timeout=60)
+    assert result.rows == 0
+    assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 1
+    assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 1
+
+
+def test_registrations_do_not_wait_for_each_other(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path, lock_timeout_s=1)
+    [first, second] = old_artifacts(config, OLD_DAYS, 1)
+    with registration_open(config, first):
+        register_by_id(config, second)  # waiting for the first one's transaction would pass lock_timeout
+    assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 2
+
+
+def test_a_registration_kept_waiting_past_the_lock_timeout_fails_and_records_nothing(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = onboarded(archivum, tmp_path, lock_timeout_s=1)
+    [artifact] = old_artifacts(config, OLD_DAYS)
+    lock = retention_lock_name(count_project_id(archivum), "artifact")
+    with archivum.superuser() as holder:
+        holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+        with pytest.raises(ArchivumUnavailable):
+            register_by_id(config, artifact)
+    assert count(archivum, "SELECT count(*) FROM ulduar.archive_registration") == 0

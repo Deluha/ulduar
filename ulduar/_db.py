@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -167,6 +168,14 @@ def translated_transaction(
     """`transaction` with `translated`: a driver error is raised as the package's exception, worded `<what> failed`."""
     with translated(what), transaction(conn, settings) as tx:
         yield tx
+
+
+def database_now(tx: psycopg.Connection[TupleRow]) -> datetime:
+    """The database's clock, as of the start of the transaction: the time every age and grace period is measured by."""
+    row = tx.execute("SELECT now()").fetchone()
+    assert row is not None
+    now: datetime = row[0]
+    return now
 
 
 def translate(error: psycopg.Error, what: str) -> UlduarError:

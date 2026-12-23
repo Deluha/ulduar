@@ -26,6 +26,9 @@ The cold archive (`ulduar/hodir/README.md`):
 - Schema step 3: a deletion restored by a rebuild keeps its original time, so it cannot outrank a newer
   registration; `ensure_partitions` no longer searches the caller's temporary schema first (a recording role could
   run code as the ledger role).
+- Schema step 4: no new retention rule keeps over 36,500 days, and an artifact cannot age out of history while
+  its registration is being recorded: a registration waits for a running or waiting artifact retention of its
+  project, up to `lock_timeout`.
 - A deletion's lock no longer expires with the call budget while the store delete runs, and an object found missing
   although a later put registered it is reported, not recorded as a deletion.
 - A purge also removes the manifests an interrupted put of the same content left, so a rebuild cannot bring it back.
@@ -34,12 +37,15 @@ The cold archive (`ulduar/hodir/README.md`):
 - A put refuses a `record_id` more than 15 years back or 2 ahead before it stores anything; an unreadable endpoint or
   proxy URL is refused without quoting it.
 - `verify` checks an object it finds absent again under its lock before reporting it missing.
-- Onboarding refuses a login role that project isolation does not bind; one failing history rule no longer stops the
-  others.
+- Onboarding refuses a login role that project isolation does not bind; one failing history rule, one over the call
+  budget included, does not stop the others.
+- A history rule restored by `reapply_removals` deletes nothing: retention of its project and history keeps for ever
+  until declared again, unless a rule declared since is in force.
+- A retention rule keeps at most 36,500 days (100 years); a stored one over that is counted as the limit.
 - The optional extra `project-ulduar[s3]` (`boto3>=1.36,<2`).
 
-Upgrade notes: `freya.install` applies steps 2 and 3 (both additive) to an Archivum installed by Phase 1; one
-already at step 2 needs `freya.install` for step 3 before it is used. The archive's
+Upgrade notes: `freya.install` applies steps 2 to 4 (all additive) to an Archivum installed by Phase 1; one
+already at step 2 or 3 needs `freya.install` for the later steps before it is used. The archive's
 bucket needs a writer credential without delete rights, a separate deleter credential, and versioning or a
 conditional-write policy (`ulduar/hodir/README.md`).
 
@@ -55,7 +61,7 @@ The catalog and lineage, and the Archivum they live in (`ulduar/README.md`, `uld
 - Catalog: `open_catalog`, datasets and artifacts, with idempotent record ids.
 - Lineage: edges, ancestors and descendants, with a cycle guard.
 - Onboarding, history retention and redaction: `onboard_project`, `declare_history_retention`,
-  `apply_history_retention`, `redact`.
+  `apply_history_retention`, `redact`. Retention measures age on the database's clock.
 - Isolation between projects and append-only history are enforced by the database, not by the library.
 - The first runtime dependency: `psycopg>=3.2.4,<4`, with the `binary` extra.
 - Packaging check, Python 3.11–3.15 CI matrix, branch-coverage floor, dev-tool lock, digest-pinned images,

@@ -62,7 +62,8 @@ and also refuses a stage, cause, intent, rule and reason that do not agree.
 The other two records (H4) are canonical JSON of the same kind and as strict, one file per row, named by its own id:
 a `redaction` record (`format` 1, `type` `redaction`, `redaction_id`, `event_at`, `project`, `history`, `record_id` (the
 redacted record's), `field`, `reason`) and a `history_retention_action` record (`format` 1, `type`
-`history_retention_action`, `action_id`, `event_at`, `project`, `history`, `rule_id`, the rule's `keep_days` and
+`history_retention_action`, `action_id`, `event_at`, `project`, `history`, `rule_id`, the rule's `keep_days` (1 to
+36,500; a rule stored with more is written as 36,500, and a record holding more is read as 36,500) and
 `rule_event_at`, `cutoff`, `rows_removed`). They hold ids, names, reasons, counts and times and never a removed value.
 `cutoff` is written to the microsecond, because the rows an action removed are those older than it; every other
 time is in milliseconds. `decode_record(data)` reads a record by its `type` (an unknown one is an `ArchiveFormatError`).
@@ -195,8 +196,9 @@ A manifest's `kind` must be one of the artifact kinds.
 - A put names a retention class (a name; fixed at archive time, in the manifest and the registration); a
   registration without one is kept for ever. `declare_retention(config, project, retention_class, keep_days, *,
   keep_newest=1, confirm_shortening=False) -> ArchiveRetentionRule` runs as the ledger role (`freya.ledger_transaction`)
-  and appends a row of `archive_retention_rule`: *keep_days* is None (for ever) or an integer of at least 1,
-  *keep_newest* an integer of at least 0 (a bool is refused for both: `ValueError`, before any SQL). The latest rule
+  and appends a row of `archive_retention_rule`: *keep_days* is None (for ever) or an integer from 1 to 36,500
+  (100 years, `KEEP_DAYS_MAX`; a stored value over it is counted as 36,500), *keep_newest* an integer of at least 0
+  (a bool is refused for both: `ValueError`, before any SQL). The latest rule
   of a (project, class) by `recorded_at DESC, rule_id DESC` applies; declaring takes the advisory lock
   `ulduar.archive-retention:<project_id>:<class>` (`_archivum.retention_lock_name`), so two declarations of one class
   are ordered. An unknown project is `UnknownRecordError` (`Project <name> is not onboarded`).
@@ -459,7 +461,9 @@ session's connection (`Catalog.transaction`, the recording role); the credential
   so it ends cancelled, not open. An object under object lock keeps its intent open for as long as the lock holds.
 - Lock order: the address lock is taken first and held to the end of the transaction; under it a deletion inserts
   into `archive_deletion` and calls the store, a put inserts a registration. No path takes two address locks at once
-  or the retention lock while holding one (reconcile takes the lock of one address at a time, in its own transaction).
+  or a rule-declaring lock while holding one (reconcile takes the lock of one address at a time, in its own
+  transaction). A registration also takes its project's artifact history-retention lock, shared
+  (`ulduar/freya/README.md`), so it waits for a running one; history retention takes no address lock.
   The transaction's own limits apply up to the delete: the call budget, `archivum.call_budget_s`, bounds the
   transaction including its store calls, but not the delete of the object's versions and what follows it.
 - A deletion record is the row as stored in `_records/` (see the layout above): an intent's and an outcome's are two

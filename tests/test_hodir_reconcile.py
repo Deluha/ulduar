@@ -35,9 +35,11 @@ from tests.conftest import (
     faulty_archive,
     ms_ago,
     onboarded,
+    record_rule_over_the_limit,
     recorder_of,
 )
 from ulduar import _ids
+from ulduar._schema import KEEP_DAYS_MAX
 from ulduar.config import Config
 from ulduar.errors import (
     ArchiveFormatError,
@@ -339,6 +341,12 @@ def test_a_redaction_record_that_is_not_format_one_is_refused_without_quoting_it
 def test_a_history_retention_record_that_is_not_format_one_is_refused(changes: dict[str, Any], message: str) -> None:
     with pytest.raises(ArchiveFormatError, match=message):
         _layout.HistoryRetentionRecord.decode(altered(action_record(), **changes))
+
+
+@pytest.mark.parametrize("stored", [KEEP_DAYS_MAX + 1, 2_000_000_000])
+def test_a_history_retention_record_with_keep_days_over_the_limit_is_read_as_the_limit(stored: int) -> None:
+    decoded = _layout.HistoryRetentionRecord.decode(altered(action_record(), keep_days=stored))
+    assert decoded.keep_days == KEEP_DAYS_MAX
 
 
 def test_decode_record_dispatches_on_the_type_and_refuses_an_unknown_one() -> None:
@@ -898,7 +906,7 @@ def test_every_record_is_in_the_store_exactly_once_after_verify_retention_and_re
     apply_retention(config, dry_run=False)  # an intent and a confirmation, both written by the protocol itself
     [redaction] = make_redactions(config, tmp_path)
     declare_history_retention(config, "alpha", "artifact", 1)
-    [applied] = apply_history_retention(config, dry_run=False, now=datetime.now(UTC) + timedelta(days=10))
+    [applied] = apply_history_retention(config, dry_run=False)
     assert applied.rows == 1
     assert len(keys(config, RECORDS)) == 2
     with open_archive(config) as session:
@@ -927,6 +935,25 @@ def test_every_record_is_in_the_store_exactly_once_after_verify_retention_and_re
     assert len(keys(config, RECORDS)) == 4
     with open_catalog(config) as catalog:
         assert sync_records(catalog, open_store(config.archive)) == 0  # type: ignore[arg-type]
+
+
+def test_the_record_of_an_action_under_a_rule_stored_over_the_limit_can_still_be_read(
+    config: Config, archivum: Archivum
+) -> None:
+    rule_id = _ids.uuid7()
+    record_rule_over_the_limit(
+        archivum,
+        "history_retention_rule",
+        "INSERT INTO ulduar.history_retention_rule (project_id, rule_id, event_at, history, keep_days)"
+        " SELECT project_id, %s, %s, 'artifact', 2000000000 FROM ulduar.project",
+        (rule_id, _ids.uuid7_time(rule_id)),
+    )
+    apply_history_retention(config, dry_run=False)
+    with open_archive(config) as session:
+        session.verify()
+    [record] = stored_records(config)
+    assert isinstance(record, _layout.HistoryRetentionRecord)
+    assert (record.rule_id, record.keep_days) == (rule_id, KEEP_DAYS_MAX)
 
 
 @pytest.mark.parametrize(
@@ -1020,7 +1047,7 @@ def populate(archivum: Archivum, config: Config, tmp_path: Path) -> dict[str, An
         redact(config, "alpha", "dataset", dataset.dataset_id, "name", "secret"),
     ]
     declare_history_retention(config, "alpha", "artifact", 1)
-    [made["action"]] = apply_history_retention(config, dry_run=False, now=datetime.now(UTC) + timedelta(days=10))
+    [made["action"]] = apply_history_retention(config, dry_run=False)
     with open_archive(config) as session:
         session.verify()  # copies the redactions and the action to the store
     return made
@@ -1081,11 +1108,31 @@ def test_rebuild_restores_deletions_first_then_registrations_and_lists_the_remov
     assert count(second_archivum, "SELECT count(*) FROM ulduar.redaction WHERE history = 'artifact'") == 1
     assert count(second_archivum, "SELECT count(*) FROM ulduar.redaction WHERE history = 'dataset'") == 0
     assert count(second_archivum, "SELECT count(*) FROM ulduar.artifact WHERE origin IS NULL") == 3
-    assert count(second_archivum, "SELECT count(*) FROM ulduar.history_retention_rule") == 1
+    with second_archivum.superuser() as su:  # the restored rule, then one that keeps for ever until declared again
+        rules = su.execute("SELECT keep_days FROM ulduar.history_retention_rule ORDER BY recorded_at").fetchall()
+    assert rules == [(1,), (None,)]
     with second_archivum.superuser() as su:
         row = su.execute("SELECT rows_removed, cutoff, rule_id FROM ulduar.history_retention_action").fetchone()
     assert row == (1, action.cutoff, removal.rule_id)
     assert count(second_archivum, "SELECT count(*) FROM ulduar.artifact") == 3  # the archived ones were skipped
+
+
+def test_rebuild_and_reapply_take_a_stored_keep_days_over_the_limit_as_the_limit(
+    config: Config, second_archivum: Archivum, tmp_path: Path
+) -> None:
+    with open_archive(config):  # writes the store's format marker
+        pass
+    old = action_record(keep_days=2_000_000_000)  # as written before there was a limit
+    store_of(config).put_bytes_new(_layout.record_key("alpha", old.action_id), old.encode())
+    second = rebuilt_config(second_archivum, tmp_path, config)
+    with open_archive(second) as session:
+        removals = session.rebuild().removals
+    [removal] = removals
+    assert isinstance(removal, RetentionAction) and removal.keep_days == KEEP_DAYS_MAX
+    assert reapply_removals(second, removals) == ReapplyResult(1, 0, 0)
+    with second_archivum.superuser() as su:
+        rules = su.execute("SELECT keep_days FROM ulduar.history_retention_rule ORDER BY recorded_at").fetchall()
+    assert rules == [(KEEP_DAYS_MAX,), (None,)]
 
 
 def test_rebuild_keeps_the_time_of_a_restored_deletion_so_a_newer_registration_stays_live(

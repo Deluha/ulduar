@@ -17,7 +17,8 @@ the maintenance setting, or in another mode's operation (a mode passes only its 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -39,6 +40,8 @@ from ulduar._schema import (
     RedactionReason,
     RetentionHistory,
     advisory_xact_lock,
+    capped_keep_days,
+    check_keep_days,
     lookup_project_id,
     qualified,
 )
@@ -188,11 +191,10 @@ def _scalar(cursor: Cursor[TupleRow]) -> Any:
 
 
 def _check_retention(history: str, keep_days: int | None) -> None:
-    """`ValueError` unless *history* ages out and *keep_days* is None or a positive integer."""
+    """`ValueError` unless *history* ages out and *keep_days* passes `check_keep_days`."""
     if history not in HISTORIES:
         raise ValueError(f"History {history!r} is not one of {', '.join(HISTORIES)}")
-    if keep_days is not None and (isinstance(keep_days, bool) or not isinstance(keep_days, int) or keep_days < 1):
-        raise ValueError(f"keep_days {keep_days!r} must be a positive integer or None")
+    check_keep_days(keep_days)
 
 
 def _check_redaction(history: str, field: str, reason: str) -> None:
@@ -273,6 +275,8 @@ def declare_history_retention(
 ) -> RetentionRule:
     """Append a retention rule: *history* of *project* is kept *keep_days* days; None keeps it for ever.
 
+    More than 36,500 days (100 years) is a `ValueError`.
+
     The latest rule recorded for a project and history wins. Nothing is removed until
     `apply_history_retention` runs; it and this call take the same lock per project and history, so an
     application that is running finishes first or sees the new rule before it deletes.
@@ -299,7 +303,8 @@ class _LimitedRule:
     keep_days: int
 
     def cutoff(self, now: datetime) -> datetime:
-        return now - timedelta(days=self.keep_days)
+        """*now* less the days kept, capped: a stored rule may exceed the limit, and nothing recorded is that old."""
+        return now - timedelta(days=capped_keep_days(self.keep_days))
 
 
 def _limited_rules(tx: Connection, project_id: UUID | None = None, history: str | None = None) -> list[_LimitedRule]:
@@ -398,86 +403,142 @@ def _drop_emptied(conn: Connection, settings: ArchivumSettings, results: Sequenc
         tx.execute(drop, (min(r.cutoff for r in results),))
 
 
-def _incomplete(error: UlduarError, summary: str, results: Sequence[RetentionResult]) -> UlduarError:
-    """An error of *error*'s class saying *summary* and what was applied, so committed results are not lost."""
-    applied = ", ".join(f"project {r.project} {r.history} {r.rows} row(s)" for r in results) or "nothing"
-    return type(error)(f"{summary}; applied: {applied}")
+def _incomplete(error: UlduarError, summary: str, done: str, results: Sequence[RetentionResult]) -> UlduarError:
+    """An error of *error*'s class saying *summary* and what was *done* (applied or counted), so no result is lost."""
+    listed = ", ".join(f"project {r.project} {r.history} {r.rows} row(s)" for r in results) or "nothing"
+    return type(error)(f"{summary}; {done}: {listed}")
 
 
-def _apply_rules(
-    conn: Connection, settings: ArchivumSettings, rules: Sequence[_LimitedRule], now: datetime
-) -> list[RetentionResult]:
-    """Apply every rule, then drop the emptied partitions; a failure is raised only after the others had their turn.
+def _failure(
+    rules: Sequence[_LimitedRule],
+    failures: Sequence[tuple[_LimitedRule, UlduarError]],
+    stopped: tuple[UlduarError, int] | None,
+    drop_error: UlduarError | None,
+    unswept: bool,
+    dry_run: bool,
+) -> tuple[UlduarError, str] | None:
+    """The error a run ends with and what to say of it; None when nothing failed and no rule was left untried.
 
-    A lost connection ends the run at once. The error raised has the class of the first failure.
+    *stopped* is the reconnect error and the number of rules not tried; *unswept*, that the partition drop was
+    skipped: rules were left untried, or no connection could be opened for it.
     """
+    run = "Retention dry run" if dry_run else "Retention"
+    if failures:
+        rule, error = failures[0]
+        summary = (
+            f"{run} failed for {len(failures)} of {len(rules)} histories, "
+            f"first {rule.history} of project {rule.project} — {error}"
+        )
+        if stopped:
+            summary += f"; the connection was lost, {stopped[1]} not tried"
+    elif stopped:
+        error, untried = stopped
+        summary = f"{run} stopped: {error}; the connection was lost, {untried} of {len(rules)} histories not tried"
+    elif drop_error:
+        error, summary = drop_error, str(drop_error)
+    else:
+        return None
+    if unswept:
+        summary += "; the emptied partitions were not dropped"
+    if drop_error and drop_error is not error:
+        summary += f"; {drop_error}"
+    return error, summary
+
+
+@contextmanager
+def _ledger_connections(config: Config, purpose: str) -> Iterator[Callable[[], Connection]]:
+    """Yield a function handing out the ledger connection, a new one once the last is closed; close each on exit."""
+    opened: Connection | None = None
+
+    def live() -> Connection:
+        nonlocal opened
+        if opened is None or opened.closed:
+            opened = ledger.open_ledger_connection(config, purpose)
+        return opened
+
+    try:
+        yield live
+    finally:
+        if opened is not None:
+            opened.close()
+
+
+def _run_rules(
+    live: Callable[[], Connection],
+    settings: ArchivumSettings,
+    rules: Sequence[_LimitedRule],
+    now: datetime,
+    *,
+    dry_run: bool,
+) -> list[RetentionResult]:
+    """Count or apply every rule; a failure is raised only after the others had their turn.
+
+    A real run then drops the emptied partitions. A closed connection is replaced for the rules that follow (the
+    failed one is not tried again); when no new one can be opened the run ends, without the drop. The error raised
+    has the class of the first failure, or of the reconnect's when no rule failed.
+    """
+    run = _count_rule if dry_run else _apply_rule
     results: list[RetentionResult] = []
     failures: list[tuple[_LimitedRule, UlduarError]] = []
-    untried = 0
+    stopped: tuple[UlduarError, int] | None = None
     for position, rule in enumerate(rules):
         try:
-            result = _apply_rule(conn, settings, rule, now)
+            conn = live()
+        except UlduarError as e:
+            logger.error("%s", e)
+            stopped = e, len(rules) - position
+            break
+        try:
+            result = run(conn, settings, rule, now)
         except UlduarError as e:
             logger.error("%s retention of project %s failed: %s", rule.history, rule.project, e)
             failures.append((rule, e))
-            if conn.closed:
-                untried = len(rules) - position - 1
-                break
         else:
             if result is not None:
                 results.append(result)
     drop_error: UlduarError | None = None
-    if results and not conn.closed:
+    unswept = bool(results) and not dry_run  # until there is a connection to drop on
+    if unswept and not stopped:
         try:
+            conn = live()
+            unswept = False
             _drop_emptied(conn, settings, results)
         except UlduarError as e:
             logger.error("%s", e)
             drop_error = e
-    if failures:
-        rule, error = failures[0]
-        summary = (
-            f"Retention failed for {len(failures)} of {len(rules)} histories, "
-            f"first {rule.history} of project {rule.project} — {error}"
-        )
-        if untried:
-            summary += f"; the connection was lost, {untried} not tried"
-        if drop_error is not None:
-            summary += f"; {drop_error}"
-        raise _incomplete(error, summary, results) from error
-    if drop_error is not None:
-        raise _incomplete(drop_error, str(drop_error), results) from drop_error
-    if not results:
+    failure = _failure(rules, failures, stopped, drop_error, unswept, dry_run)
+    if failure is not None:
+        error, summary = failure
+        raise _incomplete(error, summary, "counted" if dry_run else "applied", results) from error
+    if not results and not dry_run:
         logger.info("no retention rule keeps a history for a limited time — nothing to apply")
     return results
 
 
-def apply_history_retention(
-    config: Config, *, dry_run: bool = True, now: datetime | None = None
-) -> list[RetentionResult]:
+def apply_history_retention(config: Config, *, dry_run: bool = True) -> list[RetentionResult]:
     """Apply the latest retention rule of every project and history that keeps a limited time.
 
-    The cutoff is *now* (default: the current time, UTC) minus `keep_days`; rows whose `event_at` is older
-    go. By default nothing changes and `rows` counts what would go. Otherwise each project and history is
+    The cutoff is the database's time, read once per run with the rules, minus `keep_days`; rows whose `event_at`
+    is older go. By default nothing changes and `rows` counts what would go. Otherwise each project and history is
     one transaction that, under the retention lock, re-reads the latest rule (one declared meanwhile that
     keeps for ever, or longer, wins), deletes the rows and appends a `history_retention_action`; the results
     list what was applied. Afterwards the emptied monthly partitions that ended before the earliest cutoff
     are dropped. Without a rule, or with `keep_days` None, nothing happens.
 
-    A rule that fails does not stop the others (a lost connection does). After them a `UlduarError` of the first
-    failure's class is raised, saying how many histories failed and what was applied; a failed partition drop
-    is raised the same way.
+    A rule that fails does not stop the others, in a dry run either: when the server closed the connection (a
+    transaction over the call budget), a new one is opened, and only if that fails are the rest left untried. After
+    them a `UlduarError` of the first failure's class is raised, saying how many histories failed, how many were not
+    tried and what was applied (in a dry run: what was counted); a failed partition drop is raised the same way.
+    Rules left untried with none failed raise an error of the reconnect error's class. A real run that leaves rules
+    untried, or cannot reconnect for the drop, drops no partition, and says so when it had removed rows.
     """
-    now = datetime.now(UTC) if now is None else now
-    if now.tzinfo is None:
-        raise ValueError("now must be a timezone-aware datetime")
     settings = config.archivum
-    with ledger.open_ledger_connection(config, "applying retention") as conn:
-        with _db.translated_transaction(conn, settings, "Reading the retention rules") as tx:
+    with _ledger_connections(config, "applying retention") as live:
+        with _db.translated_transaction(live(), settings, "Reading the retention rules") as tx:
             ledger.check_schema(tx, ledger.load_steps())
             rules = _limited_rules(tx)
-        if dry_run:
-            return [_count_rule(conn, settings, rule, now) for rule in rules]
-        return _apply_rules(conn, settings, rules, now)
+            now = _db.database_now(tx).astimezone(UTC)
+        return _run_rules(live, settings, rules, now, dry_run=dry_run)
 
 
 def _apply_redaction(tx: Connection, project_id: UUID, redaction: Redaction) -> bool:
@@ -557,24 +618,33 @@ def _reapply_redaction(tx: Connection, project_id: UUID, redaction: Redaction) -
 
 
 def _restore_rule(tx: Connection, project_id: UUID, action: RetentionAction) -> None:
-    """Insert the rule *action* applied, without letting it replace a later rule as the one in force.
+    """Insert the rule *action* applied, then append the rule record in force from now on.
 
-    The database stamps the restored rule's `recorded_at` with its own now, so it would win over a rule the
-    Archivum already holds. When that rule's `event_at` is later than the restored one's, a new rule record that
-    repeats its `keep_days` is appended right after (a correction by a new record, never an edit), so the rule in
-    force is unchanged.
+    The database stamps the restored rule's `recorded_at` with its own now, so on its own it would be in force and
+    deleted under although nobody declared it. The appended record (a correction by a new record, never an edit)
+    repeats the `keep_days` (at most the limit, which an older rule may exceed) of a rule in force whose `event_at` is
+    later than the restored one's, and otherwise (equal times included) keeps for ever until the history is declared
+    again. A repeating record's id, and so its `event_at`, carries the time of the rule it repeats: later restores
+    compare with that declaration, not with the time of the repeat, so the order of the restores does not matter. A
+    record that repeats none has time now.
     """
     in_force = tx.execute(_RULE_IN_FORCE, (project_id, action.history)).fetchone()
     tx.execute(_INSERT_RULE, (project_id, action.rule_id, action.rule_event_at, action.history, action.keep_days))
-    if in_force is None or in_force[2] <= action.rule_event_at:
-        return
-    rule_id = _ids.uuid7()
-    tx.execute(_INSERT_RULE, (project_id, rule_id, _ids.uuid7_time(rule_id), action.history, in_force[1]))
-    logger.info(
-        "restored retention rule %s of %s is older than the rule in force: its keep_days was declared again",
-        action.rule_id,
-        action.history,
-    )
+    keep_days, declared_ms = None, None
+    if in_force is not None and in_force[2] > action.rule_event_at:
+        keep_days = capped_keep_days(in_force[1])
+        declared_ms = _ids.unix_ms(in_force[2])
+    rule_id = _ids.uuid7(declared_ms)
+    tx.execute(_INSERT_RULE, (project_id, rule_id, _ids.uuid7_time(rule_id), action.history, keep_days))
+    if keep_days is None:
+        message = "restored retention rule %s: %s keeps for ever until declared again"
+        logger.info(message, action.rule_id, action.history)
+    else:
+        logger.info(
+            "restored retention rule %s of %s is older than the rule in force: its keep_days was declared again",
+            action.rule_id,
+            action.history,
+        )
 
 
 def _reapply_action(tx: Connection, project_id: UUID, action: RetentionAction) -> str:
@@ -619,9 +689,10 @@ def reapply_removals(config: Config, removals: Sequence[Redaction | RetentionAct
     any SQL, so nothing is applied. Then one transaction (one connection, closed after) per removal, as the ledger
     role. A redaction already recorded under its id is `already_present`; one whose redacted record the Archivum
     does not hold is `missing_targets` and records nothing; otherwise it is made as `redact` makes it. An action
-    already recorded under its id is `already_present`; otherwise its rule is restored when the Archivum lacks it,
-    the rows of its history older than its cutoff are deleted exactly as `apply_history_retention` deletes them (an
-    artifact whose object is archived stays), and the action is recorded with its original id and values.
+    already recorded under its id is `already_present`; otherwise the rows of its history older than its cutoff are
+    deleted exactly as `apply_history_retention` deletes them (an artifact whose object is archived stays), and the
+    action is recorded with its original id and values. Its rule is restored when the Archivum lacks it, never as a
+    rule to delete under: unless a later one is in force, the history keeps for ever until declared again.
     `UnknownRecordError` for a removal whose project is not onboarded; `ValueError` for anything but a `Redaction`
     or a `RetentionAction`. Applying again changes nothing.
     """

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 from uuid import UUID, uuid4
 
-from ulduar import _ids
+from ulduar import _db, _ids
 from ulduar._schema import check_kind, check_origin
 from ulduar.config import ArchiveSettings, Config, check_name
 from ulduar.errors import ArchiveFormatError, IntegrityError, UlduarError, UnknownRecordError
@@ -225,7 +225,7 @@ class Archive:
 
         def check(tx: Connection) -> datetime:
             _archivum.check_scope(tx, project, scope)
-            return _archivum.database_now(tx)
+            return _db.database_now(tx)
 
         earliest, latest = _record_window(self._catalog.transaction(f"Checking scope {scope}", check))
         if not earliest <= event_at <= latest:  # the registration would be refused once the object is stored
