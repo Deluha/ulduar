@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from tests.conftest import (
     CONTENT_CHECKSUM,
     Archivum,
     Fault,
+    archive_file,
     count,
     failure,
     faulty_archive,
@@ -67,6 +68,7 @@ FOREIGN_MARKERS = [
     pytest.param(
         b'{"format":"ulduar-archive","version":2}\n', "format version 2; this library knows version 1", id="v2"
     ),
+    pytest.param(b"[" * 100_000, "foreign format marker", id="too deeply nested"),
 ]
 
 
@@ -275,6 +277,30 @@ def test_a_foreign_marker_or_another_version_is_refused_on_open(config: Config, 
     with pytest.raises(ArchiveFormatError, match=message), open_archive(config):
         pass
     assert keys_under(config, "") == [_layout.FORMAT_MARKER_KEY]  # nothing else was written
+
+
+def test_a_store_without_a_marker_is_not_initialised_while_the_archivum_holds_registrations(
+    config: Config, source: Path
+) -> None:
+    archive_file(config, source)
+    assert config.archive is not None
+    wrong = replace(config, archive=replace(config.archive, prefix="elsewhere"))
+    message = "no format marker though the Archivum holds registrations"
+    with pytest.raises(ArchiveFormatError, match=message), open_archive(wrong):
+        pass
+    assert keys_under(wrong, "") == []
+
+
+def test_a_store_marked_by_another_first_open_meanwhile_is_accepted(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def registered_after_the_other_open(*_: object) -> bool:
+        store_of(config).put_bytes_new(_layout.FORMAT_MARKER_KEY, _layout.marker_bytes())
+        return True
+
+    monkeypatch.setattr(_archivum, "has_live_registration", registered_after_the_other_open)
+    with open_archive(config) as session:
+        assert session.project.name == "alpha"
 
 
 def test_opening_without_an_archive_section_is_a_configuration_error(archivum: Archivum, tmp_path: Path) -> None:
@@ -582,6 +608,34 @@ def test_an_object_that_vanishes_twice_is_an_integrity_error_and_nothing_is_regi
     assert registrations(archivum) == []
 
 
+class HiddenManifestStore:
+    """A writing store whose `head` never sees a manifest, as when one is removed each time before the registration."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def head(self, key: str) -> Any:
+        return None if "/_manifests/" in key else self._store.head(key)
+
+
+def test_a_manifest_that_vanishes_twice_is_an_integrity_error_and_nothing_is_registered(
+    config: Config, archivum: Archivum, source: Path
+) -> None:
+    record_id = _ids.uuid7()
+    manifest = _layout.manifest_key("alpha", "default", record_id)
+    with open_archive(config):
+        pass
+    assert config.archive is not None
+    with open_catalog(config) as catalog:
+        store = HiddenManifestStore(open_store(config.archive))
+        with pytest.raises(IntegrityError, match=f"^Manifest {manifest} disappeared while it was being registered$"):
+            archive.Archive(catalog, store, config.archive).put_file(source, "raw_file", record_id=record_id)  # type: ignore[arg-type]
+    assert registrations(archivum) == []
+
+
 def test_an_object_at_its_key_of_another_size_is_an_integrity_error_and_nothing_is_registered(
     config: Config, archivum: Archivum, source: Path, tamper: Callable[[str, bytes | None], None]
 ) -> None:
@@ -677,3 +731,51 @@ def test_no_credential_appears_in_the_log_records_of_a_put(
     assert any(r.name == "ulduar.hodir.archive" for r in records)
     text = "\n".join(f"{r.getMessage()} {r.exc_text or ''} {r.args}" for r in records)
     assert not [secret for secret in secrets if secret in text]
+
+
+# --- the record time window ---
+
+
+@pytest.mark.parametrize(
+    "record_id",
+    [
+        pytest.param(_ids.uuid7(ms_ago(16 * 366)), id="older than the window"),
+        pytest.param(_ids.uuid7(ms_ago(-3 * 366)), id="further ahead than the window"),
+        pytest.param(uuid.UUID("ffffffff-ffff-7fff-bfff-ffffffffffff"), id="past datetime.max"),
+    ],
+)
+def test_a_record_id_outside_the_partition_window_is_refused_before_anything_is_stored(
+    config: Config, archivum: Archivum, source: Path, record_id: uuid.UUID
+) -> None:
+    with open_archive(config) as session:
+        with pytest.raises(ValueError, match="time"):
+            session.put_file(source, "raw_file", record_id=record_id)
+        with pytest.raises(ValueError, match="time"):
+            session.put_stream("raw_file", record_id=record_id)
+    assert keys_under(config, "alpha") == []
+    assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 0
+
+
+def test_the_record_time_window_is_the_one_the_database_partitions_accept(archivum: Archivum, tmp_path: Path) -> None:
+    onboarded(archivum, tmp_path)
+    tick = timedelta(microseconds=1)
+    with archivum.superuser() as su, su.transaction():
+        row = su.execute("SELECT now()").fetchone()
+        assert row is not None
+        earliest, latest = archive._record_window(row[0])
+        for moment in (earliest, latest):
+            su.execute("SELECT ulduar.ensure_partitions(%s, 0)", (moment,))
+        for moment in (earliest - tick, latest + tick):
+            with pytest.raises(psycopg.errors.RaiseException, match="outside the window"), su.transaction():
+                su.execute("SELECT ulduar.ensure_partitions(%s, 0)", (moment,))
+
+
+@pytest.mark.parametrize("moment", [datetime(2028, 2, 29, 12, tzinfo=UTC), datetime(2026, 3, 1, 0, 30, tzinfo=UTC)])
+def test_the_record_time_window_counts_calendar_years_as_the_database_does(
+    db_conn: psycopg.Connection, moment: datetime
+) -> None:
+    db_conn.execute("SET LOCAL TimeZone = 'UTC'")
+    row = db_conn.execute(
+        "SELECT %(at)s::timestamptz - interval '15 years', %(at)s::timestamptz + interval '2 years'", {"at": moment}
+    ).fetchone()
+    assert archive._record_window(moment) == row

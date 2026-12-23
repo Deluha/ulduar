@@ -636,6 +636,8 @@ def test_apply_needs_the_archive_section(archivum: Archivum, tmp_path: Path) -> 
 
 
 def test_a_bad_or_unknown_scope_is_refused_and_there_is_no_now_to_give(config: Config) -> None:
+    with open_archive(config):
+        pass
     with pytest.raises(TypeError, match="now"):
         apply_retention(config, now=datetime(2026, 1, 1))  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="scope"):
@@ -677,10 +679,27 @@ def test_a_dry_run_opens_the_writing_store_only_and_a_real_run_needs_the_deleter
     assert [d.checksum for d in apply_retention(config).due] == [due.checksum]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_run_against_a_store_without_a_marker_is_refused_and_records_nothing(
+    config: Config, archivum: Archivum, tmp_path: Path, dry_run: bool
+) -> None:
+    due = put(archivum, config, tmp_path, b"due", days=OLD)
+    declare(config, "short", 30)
+    assert config.archive is not None
+    wrong = replace(config, archive=replace(config.archive, prefix="elsewhere"))
+    with pytest.raises(ArchiveFormatError, match="holds no format marker"):
+        apply_retention(wrong, dry_run=dry_run)
+    assert deletion_rows(archivum) == []
+    assert list(store_of(wrong).list("")) == []
+    assert store_of(config).head(object_key_of(due)) is not None
+
+
 def test_a_config_without_a_deleter_is_refused_by_a_real_run(
     archive_settings_s3: ArchiveSettings, archivum: Archivum, tmp_path: Path
 ) -> None:
     config = archive_config(archivum, tmp_path, replace(archive_settings_s3, deleter=None))
+    with open_archive(config):
+        pass
     with pytest.raises(ConfigurationError, match="archive.deleter"):
         apply_retention(config, dry_run=False)
     assert apply_retention(config).due == ()
@@ -1549,3 +1568,28 @@ def test_a_record_that_cannot_be_written_after_the_commit_is_only_logged(
     assert any("was not written to the archive" in r.getMessage() for r in caplog.records)
     assert store_of(config).head(object_key_of(due)) is None
     assert count(archivum, "SELECT count(*) FROM ulduar.archive_deletion") == 2
+
+
+def test_a_key_that_holds_no_object_leaves_the_intent_open_and_the_run_goes_on(
+    archive_settings_dir: ArchiveSettings, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = archive_config(archivum, tmp_path, archive_settings_dir)
+    first, second = sorted_by_checksum(*(put(archivum, config, tmp_path, name, days=OLD) for name in (b"one", b"two")))
+    declare(config, "short", 30)
+    assert archive_settings_dir.path is not None
+    path = archive_settings_dir.path / archive_settings_dir.prefix / object_key_of(first)
+
+    def put_a_directory_there() -> None:
+        path.parent.chmod(0o755)
+        path.unlink()
+        path.mkdir()
+
+    hook_store(monkeypatch, on_first_record=put_a_directory_there)
+    run = apply_retention(config, dry_run=False)
+    assert [(o.checksum, o.stage) for o in run.outcomes] == [(first.checksum, "open"), (second.checksum, "confirmed")]
+    assert run.outcomes[0].detail is not None and "regular file" in run.outcomes[0].detail
+    assert stages(archivum) == ["intent", "intent", "confirmed"]
+    monkeypatch.setattr(store_module, "open_store", open_store)
+    path.rmdir()
+    [resumed] = apply_retention(config, dry_run=False).outcomes
+    assert (resumed.stage, resumed.deletion_id) == ("confirmed", run.outcomes[0].deletion_id)

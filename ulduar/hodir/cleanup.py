@@ -110,11 +110,11 @@ def clean_incomplete(config: Config, *, dry_run: bool = True, scope: str | None 
     reports them). A real run also settles the open incomplete-put intents of the scopes (a failed run left them)
     through the same protocol. A manifest older than the grace whose artifact is registered but no longer archived (a
     leftover of a confirmed deletion) is deleted and listed in `stale_manifests` (its key); it is no object deletion,
-    so no record is made of it. A dry run opens the writing store and writes only what any call may write: the
-    format marker and `LAYOUT.txt` of a new store, and the records the Archivum holds that the store lacks (a real
-    run copies those too, also when a step of it raises); it adopts, removes and aborts nothing. `ConfigurationError`
-    without `[archive]` (or, for a real run, without the deleter); `UnknownRecordError` for a *scope* the project
-    lacks; `ValueError` for a bad *scope*; `ArchiveFormatError` for a manifest that cannot be read.
+    so no record is made of it. A dry run opens the writing store and writes only the records the Archivum holds that
+    the store lacks (a real run copies those too, also when a step of it raises); it adopts, removes and aborts
+    nothing. `ConfigurationError` without `[archive]` (or, for a real run, without the deleter); `UnknownRecordError`
+    for a *scope* the project lacks; `ValueError` for a bad *scope*; `ArchiveFormatError` for a store without a format
+    marker (nothing is written to it) or with a foreign one, and for a manifest that cannot be read.
     """
     if scope is not None:
         check_name(scope, "scope")

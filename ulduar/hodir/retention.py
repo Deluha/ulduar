@@ -220,7 +220,8 @@ def apply_retention(
     goes on and the next run resumes it. `ConfigurationError` without `[archive]` (or, for a real run, without the
     deleter); a dry run opens the writing store, to copy the records the store lacks (`archive_deletion`,
     `redaction`, `history_retention_action`), and deletes nothing; `UnknownRecordError` for a *scope* the project
-    lacks; `ValueError` for a bad *scope*.
+    lacks; `ValueError` for a bad *scope*; `ArchiveFormatError`, with nothing written or recorded, for a store without
+    a format marker, or with a foreign one.
     """
     if scope is not None:
         check_name(scope, "scope")

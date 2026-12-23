@@ -77,6 +77,9 @@ _LIVE_REGISTRATIONS = sql.SQL(
     " WHERE r.project_id = %(project_id)s AND (%(scope)s::text IS NULL OR r.scope = %(scope)s)"
     " AND {archived}(r.project_id, r.artifact_id) ORDER BY r.scope, x.checksum, r.artifact_id"
 ).format(registration=ARCHIVE_REGISTRATION, artifact=qualified("artifact"), archived=ARTIFACT_IS_ARCHIVED)
+_HAS_LIVE_REGISTRATION = sql.SQL(
+    "SELECT EXISTS (SELECT 1 FROM {registration} r WHERE r.project_id = %s AND {archived}(r.project_id, r.artifact_id))"
+).format(registration=ARCHIVE_REGISTRATION, archived=ARTIFACT_IS_ARCHIVED)
 _ADDRESS_ARTIFACTS = sql.SQL(
     "SELECT r.artifact_id FROM {registration} r"
     " JOIN {artifact} x ON x.project_id = r.project_id AND x.artifact_id = r.artifact_id AND x.event_at = r.event_at"
@@ -292,6 +295,12 @@ def live_registrations(tx: Connection, project_id: UUID, scope: str | None) -> l
     """Every registration of the scope (None: of every scope) whose artifact is archived, by scope and checksum."""
     rows = tx.execute(_LIVE_REGISTRATIONS, {"project_id": project_id, "scope": scope}).fetchall()
     return [LiveRegistration(*row) for row in rows]
+
+
+def has_live_registration(tx: Connection, project_id: UUID) -> bool:
+    """True when the project has a registration, in any scope, whose artifact is archived."""
+    row = tx.execute(_HAS_LIVE_REGISTRATION, (project_id,)).fetchone()
+    return bool(row and row[0])
 
 
 def address_artifacts(tx: Connection, project_id: UUID, scope: str, checksum: bytes) -> list[UUID]:

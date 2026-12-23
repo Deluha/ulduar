@@ -16,7 +16,7 @@ stores, reads, verifies, reconciles and rebuilds, and deletes by retention, clea
 | `config.py` | `load_config` and the frozen `Config`, `ProjectSettings`, `ArchivumSettings`, `ArchiveSettings`, `CredentialSettings`; `NAME_PATTERN`, the one definition of a project name or scope |
 | `errors.py` | The public exceptions, one module: `UlduarError` and its subclasses |
 | `_db.py` | Private: the one connection and transaction helper, the transport guard, the error translation (`translate`, `translated`, `translated_transaction`) |
-| `_ids.py` | Private: the only record-id generator, UUIDv7 (`uuid7`, `uuid7_time`) |
+| `_ids.py` | Private: the only record-id generator, UUIDv7 (`uuid7`; `uuid7_time` reads its time, a `ValueError` for another version or a time past the last a `datetime` holds) |
 | `_schema.py` | Private, below every component: the Archivum's schema name and `qualified`, the vocabularies (`ARTIFACT_KINDS`, `HISTORIES`, `REDACTABLE_FIELDS`, `REDACTION_REASONS`), the argument checks (`check_kind`, `check_origin`, `check_checksum`), `lookup_project_id` and `advisory_xact_lock`, shared by Freya and Hodir |
 | `hodir/` | Hodir's facade (`open_archive`, `Archive`, `PutSink`, `Verification`, `Finding`, `Reconciliation`, `Rebuild`: `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge` and their records) and, private, the object layout, the storage interface with its directory and S3 backends (`hodir/README.md`) |
 | `freya/` | Freya's facade, schema ledger, SQL steps (the catalog, then the archive's tables), catalog session with its `transaction` hook, lineage and the ledger-role history calls (`freya/README.md`) |

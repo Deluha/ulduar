@@ -28,6 +28,14 @@ The cold archive (`ulduar/hodir/README.md`):
   run code as the ledger role).
 - A deletion's lock no longer expires with the call budget while the store delete runs, and an object found missing
   although a later put registered it is reported, not recorded as a deletion.
+- A purge also removes the manifests an interrupted put of the same content left, so a rebuild cannot bring it back.
+- Only `open_archive` creates the format marker. A maintenance call (a dry run included) on a store without one, and
+  `open_archive` on such a store while the project has registrations, raise `ArchiveFormatError`.
+- A put refuses a `record_id` more than 15 years back or 2 ahead before it stores anything; an unreadable endpoint or
+  proxy URL is refused without quoting it.
+- `verify` checks an object it finds absent again under its lock before reporting it missing.
+- Onboarding refuses a login role that project isolation does not bind; one failing history rule no longer stops the
+  others.
 - The optional extra `project-ulduar[s3]` (`boto3>=1.36,<2`).
 
 Upgrade notes: `freya.install` applies steps 2 and 3 (both additive) to an Archivum installed by Phase 1; one

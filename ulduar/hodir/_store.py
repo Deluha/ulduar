@@ -1,8 +1,9 @@
 """The archive's storage interface: what Hodir needs from a store, one key validator, and the choice of backend.
 
 Input: an `ArchiveSettings`. Output: a `WritingStore` (put, head, read, list, abort an unfinished upload) or a
-`DeletingStore` (adds the two deletion calls), and `open_maintenance_store`, the preamble every call that opens the
-archive shares: `[archive]` required, the store opened, the format marker written on first use and checked. The
+`DeletingStore` (adds the deletion call and the looks at the versions left), and `open_configured_store`, the preamble
+every call that opens the archive shares (`[archive]` required, the store opened, its format marker checked), with
+`open_maintenance_store` for the calls that need a marked store and `ensure_format`, which alone marks one. The
 writing classes have no delete method at all, so the credential that writes cannot delete, in the type system as
 well as in the permissions (hard rule 5). Two backends implement it: a local directory (`_directory`) and an
 S3-compatible bucket (`_s3`). Private: Hodir's facade imports it, a consumer never does. No message built here
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal, NamedTuple, Protocol, overload
 
 from ulduar.config import ArchiveSettings, Config
-from ulduar.errors import ConfigurationError
+from ulduar.errors import ArchiveFormatError, ConfigurationError
 from ulduar.hodir import _layout
 
 MIB = 1024**2
@@ -109,6 +110,10 @@ class DeletingStore(WritingStore, Protocol):
         """True while any version (a delete marker does not count) of exactly this key remains."""
         ...
 
+    def version_size(self, key: str) -> int | None:
+        """The size of the newest version of exactly this key that remains; None when `any_version_left` is False."""
+        ...
+
 
 def read_small(store: WritingStore, key: str) -> bytes:
     """The first `SMALL_OBJECT_LIMIT` bytes of the object at *key* (a missing key is an `IntegrityError`)."""
@@ -191,12 +196,23 @@ def open_store(settings: ArchiveSettings, *, deleting: bool = False) -> WritingS
     return open_s3_store(settings, deleting=deleting)
 
 
-def ensure_format(store: WritingStore) -> None:
-    """Write the format marker and the layout text on first use, then check the marker the store holds."""
+def holds_marker(store: WritingStore) -> bool:
+    """True when the store holds a format marker, which is checked here; False when it holds none. Writes nothing.
+
+    `ArchiveFormatError` when the marker is foreign or of another version.
+    """
     if store.head(_layout.FORMAT_MARKER_KEY) is None:
+        return False
+    _layout.check_marker(read_small(store, _layout.FORMAT_MARKER_KEY))
+    return True
+
+
+def ensure_format(store: WritingStore) -> None:
+    """Mark a store without a format marker (the layout text with it), then check the marker it holds."""
+    if not holds_marker(store):
         store.put_bytes_new(_layout.FORMAT_MARKER_KEY, _layout.marker_bytes())
         store.put_bytes_new(_layout.LAYOUT_KEY, _layout.LAYOUT_TEXT.encode("utf-8"))
-    _layout.check_marker(read_small(store, _layout.FORMAT_MARKER_KEY))
+        _layout.check_marker(read_small(store, _layout.FORMAT_MARKER_KEY))
 
 
 class MaintenanceStore(NamedTuple):
@@ -207,19 +223,33 @@ class MaintenanceStore(NamedTuple):
     deleting: DeletingStore | None
 
 
-def open_maintenance_store(config: Config, *, deleting: bool = False) -> MaintenanceStore:
-    """Open the archive of `[archive]`, the deleting store when *deleting*, and check its format marker.
+def open_configured_store(config: Config, *, deleting: bool = False) -> tuple[MaintenanceStore, bool]:
+    """Open the archive of `[archive]`, the deleting store when *deleting*, and check the format marker it holds.
 
-    `ConfigurationError` without an `[archive]` section (or, for a deleting store of s3, without the deleter);
-    `ArchiveFormatError` when the marker is foreign or of another version. A new store gets its marker and layout text.
+    The preamble of every call that opens the archive; it writes no object. The flag is False for a store without a
+    marker. `ConfigurationError` without an `[archive]` section (or, for a deleting store of s3, without the deleter);
+    `ArchiveFormatError` when the marker is foreign or of another version.
     """
     settings = config.archive
     if settings is None:
         raise ConfigurationError("Configuration key `archive` is required to use the archive")
     if deleting:
         deleting_store = open_store(settings, deleting=True)
-        ensure_format(deleting_store)
-        return MaintenanceStore(settings, deleting_store, deleting_store)
-    store = open_store(settings)
-    ensure_format(store)
-    return MaintenanceStore(settings, store, None)
+        opened = MaintenanceStore(settings, deleting_store, deleting_store)
+    else:
+        opened = MaintenanceStore(settings, open_store(settings), None)
+    return opened, holds_marker(opened.store)
+
+
+def open_maintenance_store(config: Config, *, deleting: bool = False) -> MaintenanceStore:
+    """`open_configured_store` for a call on an existing archive (retention, cleanup, purge; dry runs included).
+
+    A store without a format marker is an `ArchiveFormatError`: such a call never marks one.
+    """
+    opened, marked = open_configured_store(config, deleting=deleting)
+    if not marked:
+        raise ArchiveFormatError(
+            f"The archive root holds no format marker {_layout.FORMAT_MARKER_KEY}, so it is not an archive, or not"
+            " the one configured"
+        )
+    return opened

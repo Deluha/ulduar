@@ -140,7 +140,7 @@ def _load_fields(data: bytes, names: tuple[str, ...], noun: str, version: int) -
     """The JSON object in *data* when it has exactly *names* and `format` *version*; `ArchiveFormatError` otherwise."""
     try:
         raw = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):  # recursion: nested deeper than the decoder goes
         raise ArchiveFormatError(f"The {noun} is not valid JSON") from None
     if not isinstance(raw, dict):
         raise ArchiveFormatError(f"The {noun} is not a JSON object")
@@ -246,7 +246,7 @@ def check_marker(data: bytes) -> None:
     """Accept the marker of this library's format and version; `ArchiveFormatError` for any other."""
     try:
         marker = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         marker = None
     if not isinstance(marker, dict) or marker.get("format") != FORMAT_NAME:
         raise ArchiveFormatError("The archive root holds a foreign format marker")
@@ -525,7 +525,7 @@ def decode_record(data: bytes) -> MaintenanceRecord:
     """The maintenance record in *data*, by its `type`; `ArchiveFormatError` for an unknown type or a bad record."""
     try:
         raw = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ArchiveFormatError("The record is not valid JSON") from None
     kind = raw.get("type") if isinstance(raw, dict) else None
     if not isinstance(kind, str) or kind not in _RECORD_TYPES:

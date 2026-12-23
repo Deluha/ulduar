@@ -128,6 +128,8 @@ def interrupted(config: Config, tmp_path: Path, content: bytes, method: str, **k
     path = tmp_path / f"content-{next(_FILES)}.bin"
     path.write_bytes(content)
     record_id = _ids.uuid7()
+    with open_archive(config):  # a put only ever runs on a marked store
+        pass
     with faulty_archive(config, method=method) as (session, _), pytest.raises(Fault):
         session.put_file(path, "report", record_id=record_id, **keywords)
     return record_id
@@ -372,6 +374,39 @@ def test_a_manifest_key_and_a_record_key_read_back_and_a_wrong_month_does_not() 
     assert _layout.parse_record_key(record) == artifact_id
     assert _layout.parse_record_key(record.replace("/11/", "/12/")) is None
     assert _layout.parse_record_key("_records/2023/11/readme.txt") is None
+
+
+OVERFLOWING_ID = "ffffffff-ffff-7fff-bfff-ffffffffffff"  # a version 7 UUID whose time lies past `datetime.max`
+NESTED = b"[" * 100_000  # deeper than the JSON decoder can recurse
+
+
+def test_an_id_past_the_calendar_and_too_deeply_nested_json_are_malformed_input() -> None:
+    assert _layout.parse_manifest_key(f"default/_manifests/2023/11/{OVERFLOWING_ID}.json") is None
+    assert _layout.parse_record_key(f"_records/2023/11/{OVERFLOWING_ID}.json") is None
+    with pytest.raises(ArchiveFormatError, match="`redaction_id` must be a version 7 UUID"):
+        _layout.decode_record(altered(redaction_record(), redaction_id=OVERFLOWING_ID))
+    for decode in (_layout.Manifest.decode, _layout.RedactionRecord.decode, _layout.decode_record):
+        with pytest.raises(ArchiveFormatError, match="not valid JSON"):
+            decode(NESTED)
+    with pytest.raises(ArchiveFormatError, match="foreign format marker"):
+        _layout.check_marker(NESTED)
+
+
+def test_rebuild_skips_a_key_with_an_id_past_the_calendar_and_refuses_too_deeply_nested_json(config: Config) -> None:
+    with open_archive(config):
+        pass
+    store = store_of(config)
+    store.put_bytes_new(f"alpha/default/_manifests/2023/11/{OVERFLOWING_ID}.json", b"{}")
+    store.put_bytes_new(f"alpha/_records/2023/11/{OVERFLOWING_ID}.json", b"{}")
+    with open_archive(config) as session:
+        assert session.rebuild() == Rebuild(0, (), 0, ())
+    for key, noun in (
+        (manifest_key_of(_ids.uuid7()), "manifest"),
+        (_layout.record_key("alpha", _ids.uuid7()), "record"),
+    ):
+        store.put_bytes_new(key, NESTED)
+        with open_archive(config) as session, pytest.raises(ArchiveFormatError, match=f"The {noun} {key} cannot be"):
+            session.rebuild()
 
 
 def test_is_since_compares_months_in_utc() -> None:
@@ -651,6 +686,19 @@ def test_a_manifest_that_cannot_be_read_stops_the_rule_before_anything_changes(c
     assert store_of(config).head(key_of(b"bare")) is not None
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_rule_against_a_store_without_a_marker_is_refused_and_writes_nothing(
+    config: Config, archivum: Archivum, tmp_path: Path, dry_run: bool
+) -> None:
+    interrupted(config, tmp_path, b"bare", "put_new")
+    assert config.archive is not None
+    wrong = replace(config, archive=replace(config.archive, prefix="elsewhere"))
+    with pytest.raises(ArchiveFormatError, match="holds no format marker"):
+        clean_incomplete(wrong, dry_run=dry_run)
+    assert keys(wrong, "") == []
+    assert deletion_rows(archivum) == []
+
+
 def test_an_open_incomplete_put_intent_is_resumed_by_the_next_run(
     dir_config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -717,12 +765,16 @@ def test_a_dry_run_needs_no_deleter_and_a_real_run_needs_one(
     archive_settings_s3: Any, archivum: Archivum, tmp_path: Path
 ) -> None:
     config = archive_config(archivum, tmp_path, replace(archive_settings_s3, deleter=None))
+    with open_archive(config):
+        pass
     assert clean_incomplete(config).dry_run is True
     with pytest.raises(ConfigurationError, match="archive.deleter"):
         clean_incomplete(config, dry_run=False)
 
 
 def test_the_rule_refuses_a_missing_archive_section_and_a_bad_or_unknown_scope(config: Config) -> None:
+    with open_archive(config):
+        pass
     with pytest.raises(ConfigurationError, match="`archive` is required"):
         clean_incomplete(replace(config, archive=None))
     with pytest.raises(ValueError, match="scope"):
@@ -1107,3 +1159,17 @@ def test_rebuild_refuses_a_deletion_of_a_scope_the_new_archivum_lacks(
     with open_archive(second) as session, pytest.raises(UnknownRecordError, match="scope staging, not onboarded"):
         session.rebuild()
     assert count(second_archivum, "SELECT count(*) FROM ulduar.archive_deletion") == 0
+
+
+def test_a_manifest_whose_object_is_gone_or_of_another_size_registers_no_artifact(
+    config: Config, second_archivum: Archivum, tmp_path: Path, tamper: Callable[[str, bytes | None], None]
+) -> None:
+    kept = put(config, tmp_path, b"kept")
+    put(config, tmp_path, b"lost")
+    put(config, tmp_path, b"shortened")
+    tamper(key_of(b"lost"), None)
+    tamper(key_of(b"shortened"), b"x")
+    second = rebuilt_config(second_archivum, tmp_path, config)
+    with open_archive(second) as session:
+        assert [a.artifact_id for a in session.rebuild().adopted] == [kept.artifact_id]
+    assert count(second_archivum, "SELECT count(*) FROM ulduar.artifact") == 1

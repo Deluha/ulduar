@@ -62,3 +62,8 @@ def test_server_reads_the_same_time_and_version(db_conn: psycopg.Connection) -> 
     ).fetchone() or (None, None)
     assert stamp == uuid7_time(value)
     assert version == 7
+
+
+def test_a_time_past_what_a_datetime_holds_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="past the last time"):
+        uuid7_time(uuid.UUID("ffffffff-ffff-7fff-bfff-ffffffffffff"))
