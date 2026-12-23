@@ -148,9 +148,10 @@ class OpenIntent:
 class DeletionOutcome:
     """What became of one deletion; *deletion_id* is the intent's (None when skipped).
 
-    `confirmed`; `cancelled` (a put relied on the object); `open` (the intent stays open: a version remains or the
-    store refused the delete); `skipped` (not due any more, or settled by another run). *detail* says why for every
-    stage but `confirmed`.
+    `confirmed`; `cancelled` (a later put overrode the deletion, or the object is not due any more); `open` (the
+    intent stays open: a version remains or the store refused the delete); `skipped` (not due any more, or settled by
+    another run). *detail* says why for every stage but `confirmed`, where it is None unless the object was already
+    gone although a put had registered it after the intent.
     """
 
     scope: str

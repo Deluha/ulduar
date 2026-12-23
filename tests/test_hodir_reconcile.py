@@ -1036,6 +1036,47 @@ def test_rebuild_restores_deletions_first_then_registrations_and_lists_the_remov
     assert count(second_archivum, "SELECT count(*) FROM ulduar.artifact") == 3  # the archived ones were skipped
 
 
+def test_rebuild_keeps_the_time_of_a_restored_deletion_so_a_newer_registration_stays_live(
+    dir_config: Config, archivum: Archivum, second_archivum: Archivum, tmp_path: Path
+) -> None:
+    config = dir_config
+    for content in (b"newer", b"older"):
+        put_aged(archivum, config, tmp_path, content, 100, retention_class="short")
+    declare_retention(config, "alpha", "short", 30, confirm_shortening=True)
+    assert [o.stage for o in apply_retention(config, dry_run=False).outcomes] == ["confirmed", "confirmed"]
+    second = rebuilt_config(second_archivum, tmp_path, config)
+    newer = put(second, tmp_path, b"newer")  # registered after the deletion, before the rebuild
+    older = put(second, tmp_path, b"older")
+    backdate_registration(second_archivum, older, 1)  # registered before the deletion
+    backdate(config, key_of(b"newer"))  # past the grace period: only its registration protects it
+    query = (
+        "SELECT deletion_id, least(recorded_at, first_recorded_at), first_recorded_at, recorded_at"
+        " FROM ulduar.archive_deletion ORDER BY deletion_id"
+    )
+    with open_archive(second) as session:
+        assert session.rebuild().deletions_restored == 4  # two intents, two outcomes
+        with second_archivum.superuser() as su:
+            rows = su.execute(query).fetchall()
+        assert session.rebuild() == Rebuild(0, (), 0, ())
+        with second_archivum.superuser() as su:
+            assert su.execute(query).fetchall() == rows
+        assert session.get(newer, tmp_path / "newer-got").read_bytes() == b"newer"
+        with pytest.raises(UnknownRecordError, match="is not in the archive"):
+            session.get(older, tmp_path / "older-got")
+    held = {
+        record.deletion_id: record.recorded_at
+        for record in stored_records(config)
+        if isinstance(record, _layout.DeletionRecord)
+    }
+    for deletion_id, effective, first, stamped in rows:
+        assert effective == first == held[deletion_id] < stamped
+    with open_catalog(second) as catalog:  # what the library reads back: the same time, so a record re-encodes alike
+        read = catalog.transaction("Reading", lambda tx: _archivum.deletion_records(tx, catalog.project))
+    assert {record.deletion_id: record.recorded_at for record in read} == held
+    assert clean_incomplete(second, dry_run=False).outcomes == ()
+    assert store_of(config).head(key_of(b"newer")) is not None
+
+
 def test_rebuild_leaves_a_manifest_whose_object_is_gone_and_refuses_a_record_it_cannot_read(
     config: Config, second_archivum: Archivum, tmp_path: Path, tamper: Callable[[str, bytes | None], None]
 ) -> None:

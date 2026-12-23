@@ -71,6 +71,7 @@ from ulduar.hodir import (
     clean_incomplete,
     declare_retention,
     open_archive,
+    purge,
 )
 from ulduar.hodir import _store as store_module
 from ulduar.hodir import retention as retention_module
@@ -202,12 +203,12 @@ def sorted_by_checksum(*artifacts: Artifact) -> list[Artifact]:
 class HookedStore:
     """A deleting store that forwards to a real one and runs a test's hook or fault at one chosen step.
 
-    `on_first_record` runs before the first record is written (the intent's), `on_first_delete` before the first
-    object is deleted, `after_first_delete` once it has been, `on_first_manifest_delete` before the first manifest
-    is. `fail_first_delete` makes the first object delete fail instead (an `ArchiveUnavailable`, or the exception
-    it is given); `fail_after_first_delete` lets that delete happen and then fails, as a connection lost after the
-    store answered would; `fail_manifests` makes every manifest delete an `ArchiveUnavailable`. Each hook and fault
-    fires once, but `fail_manifests`.
+    `on_first_record` runs before the first record is written (the intent's), `on_first_check` before the first
+    look for a version left, `on_first_delete` before the first object is deleted, `after_first_delete` once it has
+    been, `on_first_manifest_delete` before the first manifest is. `fail_first_delete` makes the first object delete
+    fail instead (an `ArchiveUnavailable`, or the exception it is given); `fail_after_first_delete` lets that delete
+    happen and then fails, as a connection lost after the store answered would; `fail_manifests` makes every manifest
+    delete an `ArchiveUnavailable`. Each hook and fault fires once, but `fail_manifests`.
     """
 
     def __init__(
@@ -215,6 +216,7 @@ class HookedStore:
         store: DeletingStore,
         *,
         on_first_record: Callable[[], None] | None = None,
+        on_first_check: Callable[[], None] | None = None,
         on_first_delete: Callable[[], None] | None = None,
         on_first_manifest_delete: Callable[[], None] | None = None,
         after_first_delete: Callable[[], None] | None = None,
@@ -224,6 +226,7 @@ class HookedStore:
     ) -> None:
         self._store = store
         self._on_first_record = on_first_record
+        self._on_first_check = on_first_check
         self._on_first_delete = on_first_delete
         self._on_first_manifest_delete = on_first_manifest_delete
         self._after_first_delete = after_first_delete
@@ -239,6 +242,12 @@ class HookedStore:
             hook, self._on_first_record = self._on_first_record, None
             hook()
         return self._store.put_bytes_new(key, data)
+
+    def any_version_left(self, key: str) -> bool:
+        if self._on_first_check is not None:
+            hook, self._on_first_check = self._on_first_check, None
+            hook()
+        return self._store.any_version_left(key)
 
     def delete_every_version(self, key: str) -> None:
         if "/_manifests/" in key:
@@ -1235,23 +1244,152 @@ def test_an_archivum_whose_connection_is_lost_in_the_deletion_stops_the_run_with
     assert resumed.stage == "confirmed" and store_of(config).head(object_key_of(due)) is None
 
 
-def test_a_slow_delete_past_the_call_budget_is_ended_by_the_servers_transaction_timeout_and_the_intent_resumes(
+def test_a_delete_slower_than_the_call_budget_keeps_the_lock_and_a_waiting_put_stores_the_object_again(
+    config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = put(archivum, config, tmp_path, b"due", days=OLD)
+    declare(config, "short", 30)
+    budget_of_one_second = replace(config, archivum=replace(config.archivum, call_budget_s=1))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        futures = []
+
+        def start_a_put_and_outlast_the_budget() -> None:
+            futures.append(pool.submit(put, archivum, config, tmp_path, b"due"))
+            wait_until_blocked(archivum)
+            time.sleep(2)
+
+        hook_store(monkeypatch, on_first_delete=start_a_put_and_outlast_the_budget)
+        [outcome] = apply_retention(budget_of_one_second, dry_run=False).outcomes
+        new = futures[0].result(timeout=30)
+    assert outcome.stage == "confirmed" and stages(archivum) == ["intent", "confirmed"]
+    assert store_of(config).head(object_key_of(old)) is not None
+    with open_archive(config) as session:
+        assert session.get(new, tmp_path / "new").read_bytes() == b"due"
+
+
+def test_a_call_budget_that_runs_out_before_the_delete_deletes_nothing_and_the_next_run_settles_the_intent(
     config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     due = put(archivum, config, tmp_path, b"due", days=OLD)
     declare(config, "short", 30)
     budget_of_one_second = replace(config, archivum=replace(config.archivum, call_budget_s=1))
-    hook_store(monkeypatch, on_first_delete=lambda: time.sleep(2))  # past the budget, then the real delete
+    hook_store(monkeypatch, on_first_check=lambda: time.sleep(2))  # the server ends the session before the delete
     with pytest.raises(ArchivumUnavailable) as raised:
-        apply_retention(budget_of_one_second, dry_run=False)  # the server ends the session; the probe finds it gone
+        apply_retention(budget_of_one_second, dry_run=False)
     assert str(raised.value).startswith("Deleting object")  # the original error, not the probe's
-    assert stages(archivum) == ["intent"]  # no outcome: the intent stays open
+    assert stages(archivum) == ["intent"] and store_of(config).head(object_key_of(due)) is not None
     [(intent_id, *_)] = deletion_rows(archivum)
     monkeypatch.setattr(store_module, "open_store", open_store)
     [resumed] = apply_retention(config, dry_run=False).outcomes
     assert resumed.stage == "confirmed" and store_of(config).head(object_key_of(due)) is None
-    assert stages(archivum) == ["intent", "confirmed"]  # the same intent, confirmed: no second intent row
-    assert [row[2] for row in deletion_rows(archivum)][1] == intent_id  # the outcome belongs to the first intent
+    assert stages(archivum) == ["intent", "confirmed"]
+    assert deletion_rows(archivum)[1][2] == intent_id  # the outcome belongs to the first intent
+
+
+# --- an object that is missing although a put registered it after the intent ---
+
+
+def lose_an_object_after_a_new_put(
+    config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Artifact, Artifact]:
+    """An open retention intent, a later put of the same content, then the object gone (a delete that ran late)."""
+    old = put(archivum, config, tmp_path, b"due", days=OLD)
+    declare(config, "short", 30)
+    hook_store(monkeypatch, fail_first_delete=True)
+    [refused] = apply_retention(config, dry_run=False).outcomes
+    assert refused.stage == "open"
+    monkeypatch.setattr(store_module, "open_store", open_store)
+    new = put(archivum, config, tmp_path, b"due")
+    store_of(config).delete_every_version(object_key_of(old))
+    return old, new
+
+
+def test_a_missing_object_that_was_put_after_the_intent_is_cancelled_and_healed_by_putting_it_again(
+    config: Config,
+    archivum: Archivum,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    old, new = lose_an_object_after_a_new_put(config, archivum, tmp_path, monkeypatch)
+    caplog.set_level(logging.WARNING, logger="ulduar.hodir")
+    [outcome] = apply_retention(config, dry_run=False).outcomes
+    assert outcome.stage == "cancelled" and outcome.detail is not None and "put it again" in outcome.detail
+    assert any(r.levelno == logging.ERROR and "put it again" in r.getMessage() for r in caplog.records)
+    assert apply_retention(config, dry_run=False).outcomes == ()
+    assert stages(archivum) == ["intent", "cancelled"]
+    with open_archive(config) as session:
+        assert [f.outcome for f in session.reconcile().findings] == ["entry_without_object"]
+    again = put(archivum, config, tmp_path, b"due")
+    with open_archive(config) as session:
+        for number, artifact in enumerate((old, new, again)):
+            assert session.get(artifact, tmp_path / f"got-{number}").read_bytes() == b"due"
+
+
+def test_a_missing_object_whose_retention_deletion_was_cancelled_can_be_purged(
+    config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, _ = lose_an_object_after_a_new_put(config, archivum, tmp_path, monkeypatch)
+    assert [o.stage for o in apply_retention(config, dry_run=False).outcomes] == ["cancelled"]
+    outcome = purge(config, scope="default", checksum=old.checksum, reason="secret")
+    assert outcome.stage == "confirmed" and stages(archivum) == ["intent", "cancelled", "intent", "confirmed"]
+
+
+def test_an_incomplete_put_intent_of_a_missing_object_put_since_is_cancelled_and_stays_settled(
+    config: Config, archivum: Archivum, tmp_path: Path
+) -> None:
+    deletion_id = _ids.uuid7()
+    with archivum.superuser() as su:
+        su.execute(
+            "INSERT INTO ulduar.archive_deletion (project_id, deletion_id, event_at, scope, checksum, size_bytes,"
+            " stage, cause) SELECT project_id, %s, %s, 'default', %s, 3, 'intent', 'incomplete_put'"
+            " FROM ulduar.project",
+            (deletion_id, _ids.uuid7_time(deletion_id), digest("due")),
+        )
+    new = put(archivum, config, tmp_path, b"due")
+    store_of(config).delete_every_version(object_key_of(new))
+    [outcome] = clean_incomplete(config, dry_run=False).outcomes
+    assert outcome.stage == "cancelled" and outcome.detail is not None and "put it again" in outcome.detail
+    again = clean_incomplete(config, dry_run=False)
+    assert again.open_intents == () and again.outcomes == ()
+    assert stages(archivum) == ["intent", "cancelled"]
+
+
+def test_a_missing_object_whose_later_registration_is_due_too_is_confirmed_and_said_so(
+    config: Config,
+    archivum: Archivum,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, new = lose_an_object_after_a_new_put(config, archivum, tmp_path, monkeypatch)
+    with archivum.superuser() as su, su.transaction():  # the intent is older still than the later registration
+        su.execute("SET LOCAL session_replication_role = replica")
+        su.execute("UPDATE ulduar.archive_deletion SET recorded_at = recorded_at - make_interval(days => 200)")
+    backdate_registration(archivum, new, OLD)
+    caplog.set_level(logging.WARNING, logger="ulduar.hodir")
+    [outcome] = apply_retention(config, dry_run=False).outcomes
+    assert outcome.stage == "confirmed" and outcome.detail is not None and "after the intent" in outcome.detail
+    assert stages(archivum) == ["intent", "confirmed"]
+    assert any(r.levelno == logging.WARNING and "after the intent" in r.getMessage() for r in caplog.records)
+
+
+def test_a_purge_of_a_missing_object_put_after_the_intent_is_confirmed_and_said_so(
+    config: Config, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mistake = put(archivum, config, tmp_path, b"mistake")
+
+    def purge_it() -> Any:
+        return purge(config, scope="default", checksum=mistake.checksum, reason="secret")
+
+    hook_store(monkeypatch, fail_first_delete=True)
+    assert purge_it().stage == "open"
+    monkeypatch.setattr(store_module, "open_store", open_store)
+    put(archivum, config, tmp_path, b"mistake")
+    store_of(config).delete_every_version(object_key_of(mistake))
+    outcome = purge_it()
+    assert outcome.stage == "confirmed" and outcome.detail is not None and "after the intent" in outcome.detail
+    assert stages(archivum) == ["intent", "confirmed"]
 
 
 def test_a_reconciliation_during_a_deletion_does_not_report_the_object_it_is_removing(

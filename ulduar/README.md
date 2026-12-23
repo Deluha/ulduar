@@ -42,7 +42,9 @@ file or a stream.
   `_db.translate` turns a driver error into a package exception by SQLSTATE; `_db.translated(what)` does it for
   a block and `_db.translated_transaction(conn, settings, what)` for a transaction.
 - Time limits, in seconds (default, range): connect 10 (1–60), statement 30 (1–600), lock 5 (1–60), total
-  budget per call 60 (1–3600). A limit that is hit raises `ArchivumUnavailable`.
+  budget per call 60 (1–3600). A limit that is hit raises `ArchivumUnavailable`. One phase is outside the budget: a
+  deletion from the delete of the object's versions to its commit, so that its lock cannot expire under the delete
+  (`ulduar/hodir/README.md`).
 - `[archive]` (optional; `ArchiveSettings`), keys by backend. Defaults and ranges in parentheses.
   - Both backends: `backend` (required: `"s3"` or `"directory"`); `prefix` ("" or `/`-joined segments each
     matching `NAME_PATTERN`; default `ulduar`); `spool_dir` (an absolute path; default the system temporary
