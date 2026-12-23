@@ -21,17 +21,34 @@ def test_no_documented_area_passes() -> None:
     ("code_file", "doc"),
     [
         ("ulduar/sample.py", "ulduar/README.md"),
+        ("ulduar/config.py", "ulduar/README.md"),
+        ("ulduar/freya/catalog.py", "ulduar/freya/README.md"),
+        ("ulduar/hodir/archive.py", "ulduar/hodir/README.md"),
         ("dev_tools/verify.py", "dev_tools/README.md"),
         ("tests/test_x.py", "tests/README.md"),
         (".github/workflows/ci-tests.yml", SKILL + "references/qa-and-ci.md"),
         (".claude/agents/reviewer.md", SKILL + "references/recipes.md"),
         (".claude/hooks/session-start.sh", SKILL + "references/qa-and-ci.md"),
+        (".devcontainer/devcontainer.json", SKILL + "references/qa-and-ci.md"),
+        (".devcontainer/docker-compose.yml", SKILL + "references/qa-and-ci.md"),
+        (".pre-commit-config.yaml", SKILL + "references/qa-and-ci.md"),
+        (".gitleaks.toml", SKILL + "references/qa-and-ci.md"),
+        (".github/dependabot.yml", SKILL + "references/qa-and-ci.md"),
     ],
 )
 def test_area_needs_its_doc(code_file: str, doc: str) -> None:
     code, lines = ds.evaluate({code_file}, "")
     assert code == 1 and doc in "\n".join(lines)
     assert _code({code_file, doc}) == 0
+
+
+@pytest.mark.parametrize("component", ["freya", "hodir"])
+def test_package_readme_does_not_satisfy_a_component(component: str) -> None:
+    assert _code({f"ulduar/{component}/__init__.py", "ulduar/README.md"}) == 1
+
+
+def test_dependency_files_need_no_doc() -> None:
+    assert _code({"pyproject.toml", "requirements/dev.lock"}) == 0
 
 
 @pytest.mark.parametrize("doc", ["CLAUDE.md", SKILL + "SKILL.md", SKILL + "references/conventions.md"])

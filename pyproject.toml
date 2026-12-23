@@ -31,7 +31,7 @@ dev = [
     "ruff>=0.6,<1.0",
     "mypy>=1.10",
     "psycopg[binary]>=3.2,<4",
-    "boto3>=1.34,<2",
+    "boto3>=1.36,<2",
     # Pinned exactly: the gating actionlint job installs this line; a new release's
     # rules must arrive as a Dependabot PR, not red CI on every PR.
     "actionlint-py==1.7.12.25",

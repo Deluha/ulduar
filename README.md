@@ -5,8 +5,8 @@ give a data project an immutable archive of what went in and what came out, a ca
 and where it came from, a record of every run, and a verdict on whether the data is fresh, complete
 and recoverable.
 
-**Status: in development, nothing released.** Phase 0 (the development process) is in place; Freya (catalog
-and lineage) is built and the next phases follow. `ROADMAP.md` holds the plan and its status.
+**Status: in development, nothing released.** Freya (catalog and lineage) and Hodir (cold archive) are built;
+the next phases follow. `ROADMAP.md` holds the plan and its status.
 
 ## Components
 
@@ -29,11 +29,12 @@ Entertainment; Warcraft is a trademark of Blizzard Entertainment, Inc.
 For a consumer:
 
 ```bash
-pip install "project-ulduar[binary]"
+pip install "project-ulduar[binary,s3]"
 ```
 
-The `binary` extra bundles libpq; without it psycopg needs a system libpq 16 or newer. The configuration
-file is described in `ulduar/README.md`, installing the Archivum in `ulduar/freya/README.md`.
+The `binary` extra bundles libpq; without it psycopg needs a system libpq 16 or newer. The `s3` extra (boto3)
+is needed only for an archive on an S3-compatible store. The configuration file is described in
+`ulduar/README.md`, installing the Archivum in `ulduar/freya/README.md`.
 
 For development (Python 3.11 or newer, Docker for the local test services):
 

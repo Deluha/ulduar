@@ -84,13 +84,14 @@ request, never on `main`. Header comments in each file are the detailed contract
 
 | File | Trigger | Runs |
 |---|---|---|
-| `ci-pre-commit.yml` | PR, push to `main` | `pre-commit run --all-files` (dev extra installed; skips the commit-msg `docs-sync` and pre-push `pytest-fast` hooks and the staged-only `gitleaks` hook); then the pinned, sha256-verified gitleaks scan of the PR's commits and the tree (`references/checkers.md#checker-secret-scan`) |
+| `ci-pre-commit.yml` | PR, push to `main` | `pre-commit run --all-files` (dev tools installed from the hashed lock; skips the commit-msg `docs-sync` and pre-push `pytest-fast` hooks and the staged-only `gitleaks` hook); then the pinned, sha256-verified gitleaks scan of the PR's commits and the tree (`references/checkers.md#checker-secret-scan`) |
 | `ci-docs-sync.yml` | PR | `check_docs_sync.py --base origin/<PR base> --actor <PR author>` (full history for the per-commit `[skip-docs]` attribution; the actor drives the Dependabot exemption) |
 | `ci-tests.yml` | PR, push to `main` | `pytest -q` with branch coverage against the local test services, started by `python dev_tools/services.py start` with their settings from `services.py env`, the services required, on a matrix of Python 3.11 to 3.15 (coverage artifact per version); the 90 % floor on `ulduar/` (`coverage report --include='ulduar/*' --fail-under=90`) is enforced on the 3.11 leg only; gating `mypy`; gating `actionlint` (version pinned in `pyproject.toml`); gating `package` ("Build and import the wheel": builds the wheel, installs it in a fresh venv outside the checkout and checks the import, `py.typed`, the SQL steps and the `License-Expression` metadata); `CI gate` (`needs` all four, `if: always()`, passes only when every need succeeded) stands for the whole workflow in branch protection |
 | `ci-scan.yml` | weekly (Monday 05:17 UTC), manual | `pip-audit` (pinned exactly in the `dev` extra, installed from the hashed lock) over `requirements/dev.lock`; CodeQL for Python (`github/codeql-action` pinned by SHA; the one job with `security-events: write` and `actions: read`). Not in the `CI gate`, not a required check |
 
-Jobs that install the dev tools (`ci-tests.yml`, `ci-pre-commit.yml`) run
-`pip install --require-hashes -r requirements/dev.lock`, then `pip install --no-deps -e .`.
+Jobs that need the project and its dev tools (tests and `mypy` in `ci-tests.yml`, `ci-pre-commit.yml`) run
+`pip install --require-hashes -r requirements/dev.lock`, then `pip install --no-deps -e .`. `ci-scan.yml`
+installs the lock only; the `actionlint` job installs its one pinned tool, without a hash.
 
 **Required checks.** Branch protection on `main` requires three checks, one per workflow: `CI gate`,
 `Run pre-commit hooks` and `Docs in sync with code`. `CI gate` covers only the jobs of `ci-tests.yml`; a
