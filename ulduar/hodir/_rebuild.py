@@ -32,7 +32,8 @@ def rebuild(catalog: Catalog, store: WritingStore, since: datetime | None) -> Re
     """Restore the deletion records the Archivum lacks, then adopt every manifest without a registration.
 
     The `_records` and `_manifests` prefixes are listed whole; only those of the months from *since* on are decoded
-    (all of them for None). A manifest whose object is gone is left. Running it again changes nothing.
+    (all of them for None). A manifest whose object is gone is left; one a purge removes meanwhile is not adopted, or
+    is an `IntegrityError` when it was listed and not read yet (run it again). Running it again changes nothing.
     `UnknownRecordError` for a deletion record of a scope the project lacks (onboard it first); `UlduarError` for an
     outcome whose intent neither the Archivum nor the records read hold (read from an earlier month);
     `ArchiveFormatError` for a record or manifest that cannot be read, before anything is changed by it.

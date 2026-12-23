@@ -9,23 +9,29 @@ intent's record is then written to the store; transaction 2 takes the address lo
 object is left (an earlier attempt deleted it), records `confirmed`, unless a put registered the content after the
 intent and the object is not due: the put overrode the deletion, so it records `cancelled` and logs an error, for the
 object is missing. Else it either records `cancelled` (a later put relied on the object, or it is not due) or deletes
-every version of the object and records `confirmed`. The lock is held for the object's deletes, the check that
-none is left and the outcome row only, so a put of the same content waits for the outcome and then finds the object
-gone or still there, never half-deleted. From the delete on the transaction has no time limit, so the call budget
-cannot free the lock under a running delete. If the session dies during the delete, or the store runs a request after
-the client gave up, a late delete can remove an object a put has just registered: the missing-object rule reports it
-while the intent is still open, else only a verification or a reconciliation does. The manifests of the address are
-deleted after the commit, best effort. A manifest left behind names no object, which is harmless until the same
-content is put again (a rebuild adopts a manifest whose object exists, so it would bring the deleted artifact back):
-`clean_incomplete` deletes it once it is past the grace period, and a retried put of its artifact is refused before it
-stores anything. A deletion that cannot finish (a version remains, the store refused, the Archivum was slow) leaves
-the intent open: the next run resumes it.
+every version of the object and records `confirmed`. A confirmation removes the manifests of the content that no
+registration names (the caller's *strays*) first, in the same transaction. The lock is held for those deletes, the
+check that no version of the object is left and the outcome row only, so a put of the same content waits for the
+outcome and then finds the object gone or still there, never half-deleted. From the first delete on the transaction
+has no time limit, so the call budget cannot free the lock under a running delete. If the session dies during a
+delete, or the store runs a request after the client gave up, a late delete can remove what a put has just written:
+the missing-object rule reports an object while the intent is still open, else only a verification or a
+reconciliation does.
+
+The manifests of the registrations are deleted after the commit, best effort. One left behind names no object, which
+is harmless until the same content is put again (a rebuild adopts a manifest whose object exists, so it would bring
+the deleted artifact back): `clean_incomplete` deletes it once it is past the grace period. A retried put of its
+artifact is refused, before it stores anything or, when the deletion commits while it runs, at its registration; so
+this later delete takes no manifest a registration still needs. Refused at its registration, it has stored the object
+and the manifest again: `clean_incomplete` removes them once past the grace period, a live object excepted. A
+deletion that cannot finish (a version remains, the store refused, the Archivum was slow) leaves the intent open: the
+next run resumes it.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from uuid import UUID
 
 from ulduar.errors import ArchiveUnavailable, ArchivumUnavailable, IntegrityError, UlduarError
@@ -38,7 +44,7 @@ from ulduar.hodir._store import DeletingStore
 logger = logging.getLogger(__name__)
 
 # What `_settle` returns: the outcome row (None when nothing was recorded), the stage reached, why, and the keys of
-# the manifests to delete once the outcome is committed.
+# the registrations' manifests to delete once the outcome is committed.
 _Settled = tuple[DeletionRecord | None, Stage, str | None, list[str]]
 
 
@@ -55,16 +61,19 @@ def delete_address(
     reason: str | None = None,
     still_due: Callable[[Connection], bool],
     manifests: Callable[[Connection], list[str]],
+    strays: Sequence[str] = (),
 ) -> DeletionOutcome:
     """Delete the object (*scope*, *checksum*) under the protocol above; the stage reached is the outcome's.
 
     *still_due* is asked in transaction 1, under the address lock, unless an open intent is resumed: False records
     nothing and the outcome is `skipped`. It is asked again in transaction 2, also under the lock: False cancels the
     intent. An open intent of another *cause* is not this deletion's to resume: the outcome is `skipped` and nothing
-    is recorded. *manifests* returns, in transaction 2, the keys of the manifests to remove after the commit. A
-    store that cannot delete (an `ArchiveUnavailable`) or an Archivum that is too slow (an `ArchivumUnavailable`)
-    leaves the outcome `open`; a failure to write the intent's record raises and deletes nothing; a failure to
-    write an outcome's record or to delete a manifest after the commit is logged only.
+    is recorded. *manifests* returns, in transaction 2, the keys of the manifests to remove after the commit; *strays*
+    are the keys of manifests no registration names, removed in transaction 2 itself when it confirms. A store that
+    cannot delete (an `ArchiveUnavailable`; an `IntegrityError` for a directory, link or special file at
+    the key) or an Archivum that is too slow (an `ArchivumUnavailable`) leaves the outcome `open`, with the error as
+    its detail; a failure to write the intent's record raises and deletes nothing; a failure to write an outcome's
+    record or to delete a manifest after the commit is logged only.
     """
     short = _layout.short_checksum(checksum)
 
@@ -86,9 +95,9 @@ def delete_address(
     try:
         recorded, stage, detail, leftovers = catalog.transaction(
             f"Deleting object {short} of scope {scope}",
-            lambda tx: _settle(tx, store, project, intent, still_due, manifests),
+            lambda tx: _settle(tx, store, project, intent, still_due, manifests, strays),
         )
-    except (ArchiveUnavailable, ArchivumUnavailable) as e:  # rolled back: the intent stays open
+    except (ArchiveUnavailable, ArchivumUnavailable, IntegrityError) as e:  # rolled back: the intent stays open
         if isinstance(e, ArchivumUnavailable):
             _require_connection(catalog, e)  # a lost connection stops the run; a timeout lets it go on
         logger.warning("deletion %s of object %s in scope %s stays open: %s", intent.deletion_id, short, scope, e)
@@ -114,6 +123,7 @@ def _settle(
     intent: DeletionRecord,
     still_due: Callable[[Connection], bool],
     manifests: Callable[[Connection], list[str]],
+    strays: Sequence[str],
 ) -> _Settled:
     """Transaction 2, under the address lock: confirm the deletion, cancel it, or delete the object and confirm it.
 
@@ -123,8 +133,9 @@ def _settle(
     until the object is put again. Such a put whose registration is due too is confirmed, with a detail and a warning.
     Otherwise nothing is deleted that is not due at the moment of
     deletion: a registration after the intent, or a *still_due* that now says no (a rule lengthened since, an intent
-    resumed after the cause went away), cancels it. The delete itself runs without the transaction's time limits
-    (`hold_lock_through_delete`).
+    resumed after the cause went away), cancels it. The deletes run without the transaction's time limits
+    (`hold_lock_through_delete`). Only a confirmation removes the *strays*: a put waiting on the lock then finds its
+    manifest gone and writes it again. A failed delete rolls all of this back to the open intent.
     """
     scope, checksum = intent.scope, intent.checksum
     _archivum.lock_address(tx, project.project_id, scope, checksum)
@@ -133,7 +144,7 @@ def _settle(
         return None, "skipped", "another run settled the intent", []
     key = _layout.object_key(project.name, scope, checksum)
     if not store.any_version_left(key):
-        return _settle_missing(tx, project, intent, still_due, manifests)
+        return _settle_missing(tx, store, project, intent, still_due, manifests, strays)
     if _archivum.registered_after(tx, project.project_id, scope, checksum, intent.recorded_at):
         outcome = _archivum.insert_outcome(tx, project, intent, "cancelled")
         return outcome, "cancelled", "a put registered the object after the intent", []
@@ -150,15 +161,18 @@ def _settle(
             scope,
         )
         return None, "open", "a version of the object remains", []
+    _delete_strays(tx, store, strays)
     return _archivum.insert_outcome(tx, project, intent, "confirmed"), "confirmed", None, manifests(tx)
 
 
 def _settle_missing(
     tx: Connection,
+    store: DeletingStore,
     project: Project,
     intent: DeletionRecord,
     still_due: Callable[[Connection], bool],
     manifests: Callable[[Connection], list[str]],
+    strays: Sequence[str],
 ) -> _Settled:
     """Settle an intent whose object has no version left, under the address lock (`_settle`)."""
     scope, checksum, detail = intent.scope, intent.checksum, None
@@ -172,7 +186,16 @@ def _settle_missing(
             return _archivum.insert_outcome(tx, project, intent, "cancelled"), "cancelled", detail, []
         detail = "the object is gone, though a put had registered it after the intent"
         logger.warning("deletion %s of object %s in scope %s: %s", intent.deletion_id, short, scope, detail)
+    _delete_strays(tx, store, strays)
     return _archivum.insert_outcome(tx, project, intent, "confirmed"), "confirmed", detail, manifests(tx)
+
+
+def _delete_strays(tx: Connection, store: DeletingStore, keys: Sequence[str]) -> None:
+    """Delete the manifests no registration names, under the address lock of *tx*; a failure is the deletion's."""
+    if keys:
+        _archivum.hold_lock_through_delete(tx)
+    for key in keys:
+        store.delete_every_version(key)
 
 
 def manifest_keys(tx: Connection, project: Project, scope: str, checksum: bytes) -> list[str]:

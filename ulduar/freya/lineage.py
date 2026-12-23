@@ -81,7 +81,7 @@ def _edge_ids(count: int, record_ids: Sequence[UUID] | None) -> list[UUID]:
     """
     if record_ids is None:
         first = _ids.uuid7()
-        unix_ms = round(_ids.uuid7_time(first).timestamp() * 1000)
+        unix_ms = _ids.unix_ms(_ids.uuid7_time(first))
         return [first, *(_ids.uuid7(unix_ms) for _ in range(count - 1))]
     if len(record_ids) != count:
         raise ValueError(f"record_ids must hold one id per parent: {count} parents, {len(record_ids)} ids")
@@ -100,13 +100,20 @@ def _record_edge(
     child: NodeRef,
     parent: NodeRef,
     run_id: UUID | None,
+    replayable: bool,
 ) -> LineageEdge:
-    """Insert the edge; one already recorded under *edge_id* is returned as stored when its content is the same."""
-    params = (project_id, edge_id, event_at, child.kind, child.id, parent.kind, parent.id, run_id)
-    row = tx.execute(_INSERT_EDGE, params).fetchone()
-    if row is not None:
-        return _edge(row)
-    stored = tx.execute(_SELECT_EDGE, (project_id, edge_id)).fetchone()
+    """Insert the edge; one already recorded under *edge_id* is returned as stored when its content is the same.
+
+    With *replayable* (the caller chose the id) it is looked up first: the insert's trigger checks the nodes
+    before ON CONFLICT, so a recorded edge whose node has since aged out could not be inserted again.
+    """
+    stored = tx.execute(_SELECT_EDGE, (project_id, edge_id)).fetchone() if replayable else None
+    if stored is None:
+        params = (project_id, edge_id, event_at, child.kind, child.id, parent.kind, parent.id, run_id)
+        row = tx.execute(_INSERT_EDGE, params).fetchone()
+        if row is not None:
+            return _edge(row)
+        stored = tx.execute(_SELECT_EDGE, (project_id, edge_id)).fetchone()  # another job recorded it meanwhile
     edge = None if stored is None else _edge(stored)
     if edge is None or (edge.child, edge.parent, edge.run_id) != (child, parent, run_id):
         raise UlduarError(f"Lineage edge {edge_id} is already recorded with different content")
@@ -134,10 +141,11 @@ def add_edges(
         raise ValueError(f"The {child_ref.kind} {child_ref.id} cannot be derived from itself")
     edge_ids = _edge_ids(len(parent_refs), record_ids)
     event_ats = [_ids.uuid7_time(edge_id) for edge_id in edge_ids]
+    replayable = record_ids is not None
 
     def insert(tx: Connection) -> list[LineageEdge]:
         return [
-            _record_edge(tx, project.project_id, edge_id, event_at, child_ref, parent, run_id)
+            _record_edge(tx, project.project_id, edge_id, event_at, child_ref, parent, run_id, replayable)
             for edge_id, event_at, parent in zip(edge_ids, event_ats, parent_refs, strict=True)
         ]
 

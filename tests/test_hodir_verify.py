@@ -31,7 +31,7 @@ from ulduar import _ids
 from ulduar.config import ArchiveSettings, Config
 from ulduar.errors import ArchiveUnavailable, UnknownRecordError
 from ulduar.freya import Artifact, onboard_project, open_catalog
-from ulduar.hodir import Archive, Finding, Verification, _layout, open_archive
+from ulduar.hodir import Archive, Finding, Verification, _archivum, _layout, open_archive, purge
 from ulduar.hodir._records import CHECK_OUTCOMES
 from ulduar.hodir._store import WritingStore, open_store
 
@@ -370,3 +370,119 @@ def test_the_content_of_an_object_is_never_in_what_a_verification_returns(config
         check = session.verify()
     assert repr(check).count(CONTENT.decode()) == 0
     assert check.findings[0].checksum == hashlib.sha256(CONTENT).digest() == stored.checksum
+
+
+# --- an object that is missing by the time it is judged ---
+
+
+class HeadStore(WrappedStore):
+    """Runs a test's hook before `head` call *hook_at* of one key; reports it absent on the calls *hidden* numbers."""
+
+    def __init__(
+        self,
+        store: WritingStore,
+        key: str,
+        *,
+        hook: Callable[[], object] | None = None,
+        hook_at: int = 1,
+        hidden: tuple[int, ...] = (),
+    ) -> None:
+        super().__init__(store)
+        self._key = key
+        self._hook = hook
+        self._hook_at = hook_at
+        self._hidden = hidden
+        self._heads = 0
+
+    def head(self, key: str) -> Any:
+        if key == self._key:
+            self._heads += 1
+            if self._heads == self._hook_at and self._hook is not None:
+                self._hook()
+            if self._heads in self._hidden:
+                return None
+        return super().head(key)
+
+
+@pytest.mark.parametrize(
+    ("hook_at", "hidden"),
+    [pytest.param(1, (), id="before the first look"), pytest.param(3, (1,), id="between the looks")],
+)
+def test_an_object_purged_while_the_run_goes_is_no_finding_and_not_counted(
+    config: Config,
+    archivum: Archivum,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    hook_at: int,
+    hidden: tuple[int, ...],
+) -> None:
+    purged, kept = stage(config, tmp_path, b"purged", b"kept")
+
+    def remove() -> None:
+        assert purge(config, scope="default", checksum=purged.checksum, reason="secret").stage == "confirmed"
+
+    manager, _ = session_over(
+        config, lambda store: HeadStore(store, key_of(purged), hook=remove, hook_at=hook_at, hidden=hidden)
+    )
+    with manager as session:
+        check = session.verify()
+    assert outcomes(check) == {kept.checksum: "passed"} and check.objects_checked == 1
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not any(_layout.short_checksum(purged.checksum) in message for message in warned)  # no false alarm
+    assert check_rows(archivum)[0][4:6] == (1, 0)
+    assert [row[3] for row in finding_rows(archivum)] == [kept.checksum]
+
+
+def test_an_object_seen_absent_that_is_there_when_asked_again_is_judged_again(
+    config: Config, archivum: Archivum, source: Path
+) -> None:
+    stored = archive_file(config, source)
+    manager, _ = session_over(config, lambda store: HeadStore(store, key_of(stored), hidden=(1,)))
+    with manager as session:
+        check = session.verify()
+    assert outcomes(check) == {stored.checksum: "passed"} and check.objects_checked == 1
+
+
+@pytest.mark.parametrize(
+    ("hidden", "expected"),
+    [pytest.param((1, 3), None, id="there again"), pytest.param((1, 3, 4), "missing", id="still gone")],
+)
+def test_an_object_absent_again_when_judged_again_is_asked_about_once_more(
+    config: Config,
+    archivum: Archivum,
+    source: Path,
+    caplog: pytest.LogCaptureFixture,
+    hidden: tuple[int, ...],
+    expected: str | None,
+) -> None:
+    stored = archive_file(config, source)
+    manager, _ = session_over(config, lambda store: HeadStore(store, key_of(stored), hidden=hidden))
+    with manager as session:
+        check = session.verify()
+    assert outcomes(check) == ({} if expected is None else {stored.checksum: expected})
+    assert check.objects_checked == len(check.findings)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(_layout.short_checksum(stored.checksum) in message for message in warned)
+
+
+def test_a_missing_object_whose_address_is_locked_is_left_out_and_logged(
+    config: Config,
+    archivum: Archivum,
+    tmp_path: Path,
+    tamper: Callable[[str, bytes | None], None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    held, kept = stage(config, tmp_path, b"held", b"kept")
+    tamper(key_of(held), None)
+    config = replace(config, archivum=replace(config.archivum, lock_timeout_s=1))
+    with archivum.superuser() as su:
+        row = su.execute("SELECT project_id FROM ulduar.project WHERE name = 'alpha'").fetchone()
+        assert row is not None
+        name = _archivum.address_lock_name(row[0], "default", held.checksum)
+        su.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (name,))  # another session holds the address
+        with open_archive(config) as session:
+            check = session.verify()
+    assert outcomes(check) == {kept.checksum: "passed"} and check.objects_checked == 1
+    assert check_rows(archivum)[0][4:6] == (1, 0)
+    short = _layout.short_checksum(held.checksum)
+    assert any(f"object {short} was not checked" in record.getMessage() for record in caplog.records)

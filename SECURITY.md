@@ -63,7 +63,7 @@ credentials a consumer supplies at run time.
 - A consumer's jobs to the Archivum, over TLS.
 - The recording roles against the ledger role that changes the schema.
 - One project against another in a shared Archivum.
-- The archive store's writing credential against its retention credential (Phase 2).
+- The archive store's writing credential against its deleter credential.
 
 | Threat | Mitigation |
 |---|---|
@@ -71,6 +71,10 @@ credentials a consumer supplies at run time.
 | One project reads or writes another's rows | Forced row-level security keyed on project membership |
 | A downgrade, or two upgrades racing | The versioned-SQL ledger runs under an advisory lock, checks each step's checksum, and refuses a library older than the schema's minimum version |
 | A credential leaks | Configuration names environment variables, never values; no connection string appears in a log or an error |
+| The archive's writer credential leaks | A holder can read the archive and add objects. It needs no right to delete, and deleting calls use a separate credential. A holder who calls the store directly bypasses Ulduar's conditional writes, so only the bucket stops an overwrite: require conditional writes there, or keep versioning on so that the earlier version survives (`ulduar/hodir/README.md`, "What the archive store must offer") |
+| The archive's deleter credential leaks | Ulduar cannot stop a holder who calls the store directly: every version can be removed without a record. `verify` and `reconcile` then report the objects as missing. Give it only to the retention, cleanup and purge jobs; an object lock on the bucket is the stronger guard |
+| The directory backend is written to by another user or process | It has no separate deleter: whoever can write to the folder can change or delete archived files, which `verify` detects but nothing prevents. Restrict the folder to the recording user; prefer the S3 backend where that is not enough |
+| Archived content is read from a spool file | `put_stream` keeps unencrypted content in a `0600` temporary file until the block ends; a killed process can leave it behind. Point `spool_dir` at a private, encrypted disk where that matters |
 | Traffic is intercepted | A non-loopback host needs `verify-full` or `verify-ca` TLS |
 | A recording role creates partitions without end | `ensure_partitions` accepts only times from 15 years back to 2 years ahead, so a recorder can create at most a bounded set of monthly partitions |
 | Two Archivums share one server | The group role `ulduar_recorder` is cluster-wide: a recorder of one Archivum can read the other's schema ledger and call its partition function, while forced row-level security still hides every row; a second Archivum's ledger role needs ADMIN OPTION on the group. Give each Archivum its own server where that matters |

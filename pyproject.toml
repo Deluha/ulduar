@@ -1,5 +1,6 @@
 # Project Ulduar — packaging, version and tool configuration.
-# Install for development: pip install -e ".[dev]"   (runtime only: pip install -e .)
+# Install for development: pip install --require-hashes -r requirements/dev.lock, then
+# pip install --no-deps --no-build-isolation -e .   (runtime only: pip install -e .)
 # The version here is the single product version; the package reads it at import.
 
 [build-system]
@@ -16,10 +17,12 @@ license = "MIT"
 license-files = ["LICENSE"]
 # Runtime dependencies are an ask-first decision (CLAUDE.md "Ask first"); each is signed off in ROADMAP.md.
 # psycopg needs a system libpq 16 or newer; the `binary` extra brings a bundled one (Phase 1, F32).
-dependencies = ["psycopg>=3.2,<4"]
+# Floor 3.2.4: the first release that has errors.TransactionTimeout (3.2.3) and keeps the server's error code
+# when a transaction timeout closes the connection.
+dependencies = ["psycopg>=3.2.4,<4"]
 
 [project.optional-dependencies]
-binary = ["psycopg[binary]>=3.2,<4"]
+binary = ["psycopg[binary]>=3.2.4,<4"]
 # The S3 backend's client (Phase 2 sign-off H21).
 s3 = ["boto3>=1.36,<2"]
 # psycopg and boto3 are the test suite's clients for the local test services; boto3 also runs the
@@ -30,9 +33,9 @@ dev = [
     "pre-commit>=3.5.0",
     "ruff>=0.6,<1.0",
     "mypy>=1.10",
-    "psycopg[binary]>=3.2,<4",
-    "boto3>=1.34,<2",
-    # Pinned exactly: the gating actionlint job installs this line; a new release's
+    "psycopg[binary]>=3.2.4,<4",
+    "boto3>=1.36,<2",
+    # Pinned exactly: the gating actionlint job installs it from the hashed lock; a new release's
     # rules must arrive as a Dependabot PR, not red CI on every PR.
     "actionlint-py==1.7.12.25",
     # Compiles requirements/dev.lock (the hashed lock of this extra).

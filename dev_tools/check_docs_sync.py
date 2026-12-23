@@ -30,6 +30,10 @@ AREA_SUFFIXES = {
     ".github/workflows": (".yml", ".yaml"),
     ".claude/agents": (".md",),
     ".claude/hooks": (".py", ".sh"),
+    ".devcontainer": (".json", ".yml"),
+    ".pre-commit-config.yaml": (".yaml",),
+    ".gitleaks.toml": (".toml",),
+    ".github/dependabot.yml": (".yml",),
 }
 
 # Docs that satisfy ANY area (project-wide guidance): CLAUDE.md, the main skill's
@@ -48,12 +52,18 @@ DEPENDABOT_EXEMPT_AREAS = frozenset({".github/workflows"})
 # Touch-map: each documented code area and the doc that tracks it. Ordered
 # most-specific-first: a changed file is attributed to the FIRST matching prefix only.
 AREAS = [
+    ("ulduar/freya", "ulduar/freya/", "ulduar/freya/README.md"),
+    ("ulduar/hodir", "ulduar/hodir/", "ulduar/hodir/README.md"),
     ("ulduar", "ulduar/", "ulduar/README.md"),
     ("dev_tools", "dev_tools/", "dev_tools/README.md"),
     ("tests", "tests/", "tests/README.md"),
     (".github/workflows", ".github/workflows/", SKILL_DIR + "references/qa-and-ci.md"),
     (".claude/agents", ".claude/agents/", SKILL_DIR + "references/recipes.md"),
     (".claude/hooks", ".claude/hooks/", SKILL_DIR + "references/qa-and-ci.md"),
+    (".devcontainer", ".devcontainer/", SKILL_DIR + "references/qa-and-ci.md"),
+    (".pre-commit-config.yaml", ".pre-commit-config.yaml", SKILL_DIR + "references/qa-and-ci.md"),
+    (".gitleaks.toml", ".gitleaks.toml", SKILL_DIR + "references/qa-and-ci.md"),
+    (".github/dependabot.yml", ".github/dependabot.yml", SKILL_DIR + "references/qa-and-ci.md"),
 ]
 
 

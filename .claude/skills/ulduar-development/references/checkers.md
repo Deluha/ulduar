@@ -12,13 +12,13 @@ error is left to ruff. Tests: `tests/test_check_conventions.py`.
 | Rule | Hard rule | Scope | Fails on | Exempt |
 |---|---|---|---|---|
 | C1 | R1 | every tracked or untracked-but-not-ignored text file (binary skipped), and every path | a letter-run or path containing a word whose SHA-256 digest is in the deny-list (`FORBIDDEN_NAME_DIGESTS`, with the word lengths in `FORBIDDEN_NAME_LENGTHS`); the words are never written in the repository and the message shows only a digest prefix | none |
-| C2 | R2 | package `.py` | a call to `print()` | the package's `console` module |
+| C2 | R2 | package `.py` | a call to `print()` | the package's `console` module (arrives in Phase 3a) |
 | C3 | R3 | package `.py` | plain text formatted into the first argument of `execute` / `executemany`: an f-string, or `%`, `+` or `.format()` on a string literal | the driver's own composition objects (no string-literal operand) |
 | C4 | R4 | all files | a `test_*.py` / `*_test.py` outside `tests/`; a `.md` that is not a permanent doc, a `README.md` or under `.claude/` | — |
 | C5 | style | package `.py` | a module without a docstring | — |
 | C6 | R9 | `tests/*.py` | a call to `connect` (bare or as an attribute); an import of `connect`; an import of an S3 client library (`boto3`, `botocore`); a string containing a PostgreSQL connection-string scheme | `tests/conftest.py`; for the string only, the two tests whose subject is a connection string (`tests/test_services.py`, `tests/test_check_conventions.py`) |
-| C7 | R10 | package `.py` | an import of `argparse`, `click` or `typer` | the package's `mimiron` module |
-| C8 | R11 | all files | a tracked `.env*`, `*.pem`, `*.pfx`, `*.key`, `*.egg-info` or `settings.local.json` | — |
+| C7 | R10 | package `.py` | an import of `argparse`, `click` or `typer` | the package's `mimiron` module (arrives in Phase 3a) |
+| C8 | R11 | all files | a tracked `.env*`, `*.pem`, `*.pfx`, `*.p12`, `*.key`, `.pgpass`, `*.egg-info` or `settings.local.json` | — |
 | C9 | R9 | `tests/*.py` | the names `skip`, `skipif`, `xfail`, `importorskip`, `SkipTest`, `skipTest`, `skipIf`, `skipUnless` or `expectedFailure`, as an attribute, a bare name or an import | `tests/conftest.py` |
 | C10 | R10 | package `.py` inside a component (a sub-package `ulduar/<name>/` whose name does not start with `_`) | an import of `ulduar.<Y>.<anything>`, or of a `_`-prefixed name from the facade `ulduar.<Y>`, for another component Y; the facade itself, its public names, the shared `ulduar._*` modules, the file's own component and relative imports are allowed | — |
 
@@ -35,13 +35,20 @@ Tests: `tests/test_check_docs_sync.py`.
 
 | Area | Counts as code | Its doc |
 |---|---|---|
-| `ulduar/` | `.py`, `.sql` | `ulduar/README.md` |
+| `ulduar/freya/` | `.py`, `.sql` | `ulduar/freya/README.md` |
+| `ulduar/hodir/` | `.py`, `.sql` | `ulduar/hodir/README.md` |
+| `ulduar/` (the rest) | `.py`, `.sql` | `ulduar/README.md` |
 | `dev_tools/` | `.py`, `.sql` | `dev_tools/README.md` |
 | `tests/` | `.py`, `.sql` | `tests/README.md` |
 | `.github/workflows/` | `.yml`, `.yaml` | `references/qa-and-ci.md` |
 | `.claude/agents/` | `.md` | `references/recipes.md` |
 | `.claude/hooks/` | `.py`, `.sh` | `references/qa-and-ci.md` |
+| `.devcontainer/` | `.json`, `.yml` | `references/qa-and-ci.md` |
+| `.pre-commit-config.yaml` | `.yaml` | `references/qa-and-ci.md` |
+| `.gitleaks.toml` | `.toml` | `references/qa-and-ci.md` |
+| `.github/dependabot.yml` | `.yml` | `references/qa-and-ci.md` |
 
+- A file belongs to the first matching row only. `pyproject.toml` and `requirements/` are in no area.
 - A touch of `CLAUDE.md`, the main skill's `SKILL.md` or any file under its `references/` satisfies every
   area. Evals and command skills are not documentation.
 - Adds, modifications, renames and deletions all count.

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import psycopg
 import pytest
 
-from ulduar._ids import uuid7, uuid7_time
+from ulduar._ids import unix_ms, uuid7, uuid7_time
 
 SAMPLE_MS = 1_764_115_200_123  # 2025-11-26 00:00:00.123 UTC
 
@@ -25,6 +25,16 @@ def test_timestamp_round_trip_to_the_millisecond() -> None:
     value = uuid7(SAMPLE_MS)
     assert value.int >> 80 == SAMPLE_MS
     assert uuid7_time(value) == datetime(2025, 11, 26, 0, 0, 0, 123000, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("ms", [0, 1, SAMPLE_MS, 253_402_300_799_999])
+def test_unix_ms_inverts_uuid7_time(ms: int) -> None:
+    assert unix_ms(uuid7_time(uuid7(ms))) == ms
+
+
+def test_unix_ms_drops_what_is_below_a_millisecond_and_reads_any_zone() -> None:
+    when = datetime(1970, 1, 1, 2, 0, 1, 999_999, tzinfo=timezone(timedelta(hours=2)))
+    assert unix_ms(when) == 1_999
 
 
 def test_default_time_is_now() -> None:
@@ -62,3 +72,8 @@ def test_server_reads_the_same_time_and_version(db_conn: psycopg.Connection) -> 
     ).fetchone() or (None, None)
     assert stamp == uuid7_time(value)
     assert version == 7
+
+
+def test_a_time_past_what_a_datetime_holds_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="past the last time"):
+        uuid7_time(uuid.UUID("ffffffff-ffff-7fff-bfff-ffffffffffff"))

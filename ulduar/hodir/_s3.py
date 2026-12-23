@@ -21,11 +21,12 @@ from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Any, BinaryIO
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.utils import is_valid_endpoint_url, is_valid_ipv6_endpoint_url
 
 from ulduar import _db
 from ulduar.config import ArchiveSettings, CredentialSettings
@@ -293,8 +294,12 @@ class S3DeletingStore(S3Store):
         logger.debug("deleted every version of object %s", key)
 
     def any_version_left(self, key: str) -> bool:
+        return self.version_size(key) is not None
+
+    def version_size(self, key: str) -> int | None:
         check_key(key)
-        return bool(self._versions(key, "Versions"))
+        versions = self._versions(key, "Versions")  # the store lists the newest first
+        return int(versions[0]["Size"]) if versions else None
 
     def _versions(self, key: str, kind: str) -> _Parts:
         """The *kind* (`Versions` or `DeleteMarkers`) of exactly *key*, as the store lists them."""
@@ -324,21 +329,67 @@ def _credential_arguments(credential: CredentialSettings | None) -> dict[str, st
     return arguments
 
 
+def _split_url(url: str) -> SplitResult | None:
+    """The parts of *url*, its port read with them; None when it cannot be read.
+
+    The parser's `ValueError` may quote a password. It is dropped here, so that a caller raises outside its handler
+    and the error raised holds it neither as cause nor as context.
+    """
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+    except ValueError:
+        return None
+    return parts
+
+
 def check_endpoint(endpoint: str) -> str:
     """*endpoint* when it is `https://`, or `http://` to this machine; otherwise `ConfigurationError`.
 
-    The URL itself is never echoed: it may carry a credential.
+    Userinfo and a URL the client cannot read are refused. The URL itself is never echoed or chained: it may carry
+    a credential.
     """
-    parts = urlsplit(endpoint)
-    if parts.scheme == "https" and parts.hostname:
-        return endpoint
-    if parts.scheme != "http" or not parts.hostname:
+    if "@" in endpoint:  # ahead of any parsing: a `/` in a password moves the `@` out of the part read as userinfo
+        raise ConfigurationError("The archive endpoint URL must not carry credentials (`user@host`)")
+    invalid = "The archive endpoint is not a valid URL"
+    parts = _split_url(endpoint)
+    if parts is None:
+        raise ConfigurationError(invalid)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigurationError("The archive endpoint must be an http or https URL with a host")
-    if parts.hostname not in _db.LOOPBACK_HOSTS:
+    if not (is_valid_endpoint_url(endpoint) or is_valid_ipv6_endpoint_url(endpoint)):  # the client's own test
+        raise ConfigurationError(invalid)
+    if parts.scheme == "http" and parts.hostname not in _db.LOOPBACK_HOSTS:
         raise ConfigurationError(
             f"Archive endpoint host {parts.hostname} is not on this machine — a remote endpoint needs https"
         )
     return endpoint
+
+
+def check_proxy(proxy: str) -> str:
+    """*proxy* when this check finds nothing in it that the client would misread or quote; else `ConfigurationError`.
+
+    The client quotes a URL it cannot read, password included, in its own log records. Refused are a scheme other
+    than `http` or `https` before `://` (in lower case, as the client reads it), no host name, an unreadable port, a
+    backslash, a tab or line break inside, and an `@` after the host part. The value is never echoed or chained.
+    """
+    invalid = (
+        "The archive proxy URL is not a valid http or https proxy URL (percent-encode `/ ? # \\` in its user name"
+        " and password)"
+    )
+    if proxy.startswith(("http:", "https:")):  # completed as the client completes it
+        url = proxy
+    else:
+        url = f"http:{proxy}" if proxy.startswith("//") else f"http://{proxy}"
+    other_scheme = "://" in proxy and not proxy.startswith(("http://", "https://"))
+    parts = _split_url(url)
+    # An `@` after the host part means an unencoded `/`, `?` or `#` cut a password in two. A tab or line break
+    # inside the URL is dropped by the client's masking of a password, which then does not find it.
+    broken = "\\" in url or any(mark in url.rstrip("\r\n") for mark in "\t\r\n")
+    unreadable = parts is None or not parts.hostname or "@" in parts.path + parts.query + parts.fragment
+    if other_scheme or broken or unreadable:
+        raise ConfigurationError(invalid)
+    return proxy
 
 
 def open_s3_store(settings: ArchiveSettings, *, deleting: bool) -> WritingStore | DeletingStore:
@@ -354,11 +405,12 @@ def open_s3_store(settings: ArchiveSettings, *, deleting: bool) -> WritingStore 
         if settings.endpoint_url_env
         else None
     )
-    proxy = _variable(settings.proxy_env, "the proxy URL") if settings.proxy_env else None
+    proxy = check_proxy(_variable(settings.proxy_env, "the proxy URL")) if settings.proxy_env else None
     config = Config(
         connect_timeout=CONNECT_TIMEOUT_S,
         read_timeout=READ_TIMEOUT_S,
-        retries={"mode": "standard", "max_attempts": MAX_ATTEMPTS},
+        retries={"mode": "standard", "total_max_attempts": MAX_ATTEMPTS},
+        ignore_configured_endpoint_urls=True,  # only `endpoint_url_env` may name one: it passes `check_endpoint`
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
         # Empty, not unset: an unset value would let botocore route through the environment's proxy.

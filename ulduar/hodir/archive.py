@@ -24,25 +24,49 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, Literal
 from uuid import UUID, uuid4
 
-from ulduar import _ids
+from ulduar import _db, _ids
 from ulduar._schema import check_kind, check_origin
 from ulduar.config import ArchiveSettings, Config, check_name
-from ulduar.errors import IntegrityError, UlduarError, UnknownRecordError
+from ulduar.errors import ArchiveFormatError, IntegrityError, UlduarError, UnknownRecordError
 from ulduar.freya import Artifact, Catalog, Connection, Dataset, Project, open_catalog
 from ulduar.hodir import _archivum, _layout, _rebuild, _reconcile
 from ulduar.hodir._records import PASSED, Finding, Rebuild, Reconciliation, Verification
 from ulduar.hodir._registration import register_object
-from ulduar.hodir._store import CHUNK_SIZE, WritingStore, open_maintenance_store, open_regular, read_small
+from ulduar.hodir._store import (
+    CHUNK_SIZE,
+    WritingStore,
+    ensure_format,
+    holds_marker,
+    open_configured_store,
+    open_regular,
+    read_small,
+)
 from ulduar.hodir._sync import sync_records
 
 logger = logging.getLogger(__name__)
 
 BYTES_PER_GIB = 1024**3
+# The window `ulduar.ensure_partitions` accepts for a record's time, in calendar years around the database's now.
+_RECORD_YEARS_BACK = 15
+_RECORD_YEARS_AHEAD = 2
+
+
+def _years_from(moment: datetime, years: int) -> datetime:
+    try:
+        return moment.replace(year=moment.year + years)
+    except ValueError:  # 29 February into a year without one: PostgreSQL takes the 28th
+        return moment.replace(year=moment.year + years, day=28)
+
+
+def _record_window(now: datetime) -> tuple[datetime, datetime]:
+    """The earliest and latest time a record may carry when the database's clock reads *now*."""
+    moment = now.astimezone(UTC)
+    return _years_from(moment, -_RECORD_YEARS_BACK), _years_from(moment, _RECORD_YEARS_AHEAD)
 
 
 def _hash_object(store: WritingStore, key: str, write: Callable[[bytes], object] | None = None) -> tuple[bytes, int]:
@@ -58,16 +82,36 @@ def _hash_object(store: WritingStore, key: str, write: Callable[[bytes], object]
     return digest.digest(), size
 
 
+def _mark_new_store(catalog: Catalog, store: WritingStore) -> None:
+    """Mark a store that held no marker, unless the Archivum's registrations say the archive is elsewhere.
+
+    The marker is looked for again after the query: another first open may have written it and registered meanwhile.
+    """
+    project_id = catalog.project.project_id
+    registered = catalog.transaction(
+        "Looking for archive registrations", lambda tx: _archivum.has_live_registration(tx, project_id)
+    )
+    if registered and not holds_marker(store):
+        raise ArchiveFormatError(
+            "The store has no format marker though the Archivum holds registrations: check the configured store."
+            " Nothing was written"
+        )
+    ensure_format(store)
+
+
 @contextmanager
 def open_archive(config: Config) -> Iterator[Archive]:
     """Open the archive of `[archive]` for writing, with a catalog session on the recording role.
 
     `ConfigurationError` without an `[archive]` section; `ArchiveFormatError` when the store's format marker is
-    foreign or of another version (a new store gets its marker and layout text); the catalog session's errors
-    as `freya.open_catalog` raises them. The catalog connection closes on exit.
+    foreign or of another version, or absent though the Archivum holds registrations (otherwise a new store gets its
+    marker and layout text); the catalog session's errors as `freya.open_catalog` raises them. The catalog connection
+    closes on exit.
     """
-    settings, store, _ = open_maintenance_store(config)
+    (settings, store, _), marked = open_configured_store(config)
     with open_catalog(config) as catalog:
+        if not marked:
+            _mark_new_store(catalog, store)
         yield Archive(catalog, store, settings)
 
 
@@ -176,9 +220,19 @@ class Archive:
         if retention_class is not None:
             check_name(retention_class, "retention class")
         artifact_id = _ids.uuid7() if record_id is None else record_id
-        _ids.uuid7_time(artifact_id)  # ValueError naming the id when it is not a version 7 UUID
+        event_at = _ids.uuid7_time(artifact_id)  # ValueError naming the id when it is not a version 7 UUID
         project = self.project
-        self._catalog.transaction(f"Checking scope {scope}", lambda tx: _archivum.check_scope(tx, project, scope))
+
+        def check(tx: Connection) -> datetime:
+            _archivum.check_scope(tx, project, scope)
+            return _db.database_now(tx)
+
+        earliest, latest = _record_window(self._catalog.transaction(f"Checking scope {scope}", check))
+        if not earliest <= event_at <= latest:  # the registration would be refused once the object is stored
+            raise ValueError(
+                f"The time of record id {artifact_id} is outside the window from {_RECORD_YEARS_BACK} years before"
+                f" to {_RECORD_YEARS_AHEAD} years after the database's now"
+            )
         return _Request(kind, dataset, origin, scope, retention_class, artifact_id, record_id is not None)
 
     def put_file(
@@ -198,7 +252,8 @@ class Archive:
         artifact and manifest); *retention_class* is fixed now and names the retention rule that will apply;
         *origin* is a path or id within the source. *record_id* (a UUIDv7) is the idempotency key: a failed
         put repeated with it completes, a finished one returns the same artifact. `ValueError` for a bad
-        argument or a source that is not a regular file (a symbolic link included), and `UnknownRecordError` for a
+        argument (a *record_id* whose time is more than 15 years back or 2 years ahead of the database's clock
+        included) or a source that is not a regular file (a symbolic link included), and `UnknownRecordError` for a
         scope the project lacks, both before any storage I/O;
         `UlduarError` when *record_id* names an artifact with other content, manifest or retention class, or one
         whose object was deleted from the archive since (nothing is stored then: put it again under a new record id).
@@ -330,9 +385,14 @@ class Archive:
         """Re-read the archived objects of *scope* (default: the session's), compare them with their records, record it.
 
         Every live address of the scope (a registered object with no confirmed deletion after it) is judged:
-        `missing` (absent, or gone between the listing and the read), `not_immediate` (a storage class that
+        `missing` (see below), `not_immediate` (a storage class that
         cannot be read now; not read), `unreadable` (a link or special file where the object belongs, or a read
         the store refused as an `IntegrityError`), `mismatch` (the SHA-256 or the size differs) or `passed`.
+        An object found absent is `missing` only if, asked again under its address lock, its address is still live
+        and the store still lacks it. One deleted properly while the run goes, or whose lock is held too long to ask
+        (logged), is left out: no finding, and not counted as checked. One that is there after all is judged again;
+        found absent then, it is asked about once more and left out unless that confirms it missing, with a warning if
+        its address is still live then.
         With *sample* N (an integer of at least 1) only the N addresses whose latest verification finding, of any
         outcome, is oldest are judged, those never verified first, so repeated samples rotate through every object
         (a failing one included); otherwise all are.
@@ -354,7 +414,8 @@ class Archive:
             return _archivum.sample_addresses(tx, project_id, scope, sample)
 
         addresses = self._catalog.transaction(f"Listing the objects of scope {scope} to verify", listing)
-        findings = tuple(self._judge(scope, checksum, size) for checksum, size in addresses)
+        judged = (self._judge(scope, checksum, size) for checksum, size in addresses)
+        findings = tuple(finding for finding in judged if finding is not None)
         mode: Literal["full", "sample"] = "full" if sample is None else "sample"
         check = Verification(check_id, scope, mode, len(findings), findings, _ids.uuid7_time(check_id))
         times = [check.event_at, *(_ids.uuid7_time(finding.finding_id) for finding in findings)]
@@ -415,9 +476,25 @@ class Archive:
             raise ValueError("since must be a timezone-aware datetime")
         return _rebuild.rebuild(self._catalog, self._store, since)
 
-    def _judge(self, scope: str, checksum: bytes, size: int) -> Finding:
+    def _judge(self, scope: str, checksum: bytes, size: int) -> Finding | None:
+        """The finding of one listed address; None when the check leaves it out (see `verify`)."""
         key = _layout.object_key(self.project.name, scope, checksum)
         outcome = self._outcome(key, checksum, size)
+        if outcome == "missing":
+            missing = _reconcile.still_missing(self._catalog, self._store, scope, checksum)
+            if missing is None:
+                return None
+            if not missing:
+                outcome = self._outcome(key, checksum, size)
+                again = outcome == "missing"
+                if again and _reconcile.still_missing(self._catalog, self._store, scope, checksum) is not True:
+                    if self._is_live(scope, checksum):  # not deleted meanwhile: it could not be settled
+                        logger.warning(
+                            "verification of scope %s: object %s is left out: it was absent but not confirmed missing",
+                            scope,
+                            _layout.short_checksum(checksum),
+                        )
+                    return None
         if outcome != PASSED:
             logger.warning(
                 "verification of scope %s: object %s is %s",
@@ -426,6 +503,14 @@ class Archive:
                 outcome,
             )
         return Finding(_ids.uuid7(), scope, checksum, size, outcome)
+
+    def _is_live(self, scope: str, checksum: bytes) -> bool:
+        """True while some registration of the address is archived: no confirmed deletion came after it."""
+        project_id = self.project.project_id
+        return self._catalog.transaction(
+            f"Reading whether object {_layout.short_checksum(checksum)} is still archived",
+            lambda tx: _archivum.address_is_live(tx, project_id, scope, checksum),
+        )
 
     def _outcome(self, key: str, checksum: bytes, size: int) -> str:
         try:
@@ -458,13 +543,17 @@ class Archive:
         self._write_manifest(request, sha256, size)
         artifact = self._register_artifact(request, sha256, size)
         if not register_object(self._catalog, self._store, artifact, key, size, request.retention_class):
-            # The object was deleted between the put and the registration: store it again, once.
+            # A deletion took the object or the manifest between the put and the registration: store them again, once.
             stored_new = self._store.put_new(key, path, size, sha256)
+            self._write_manifest(request, sha256, size)
             if not register_object(self._catalog, self._store, artifact, key, size, request.retention_class):
                 found = self._store.head(key)
-                if found is not None:  # there, but not the bytes its address names
+                if found is None:
+                    raise IntegrityError(f"Object {key} disappeared while it was being registered")
+                if found.size != size:  # there, but not the bytes its address names
                     raise IntegrityError(f"Object {key} holds other bytes than its address")
-                raise IntegrityError(f"Object {key} disappeared while it was being registered")
+                manifest = _layout.manifest_key(project.name, request.scope, artifact.artifact_id)
+                raise IntegrityError(f"Manifest {manifest} disappeared while it was being registered")
         logger.info(
             "archived %s (%d bytes) in scope %s, %s",
             _layout.short_checksum(sha256),
@@ -498,7 +587,10 @@ class Archive:
         )
 
     def _write_manifest(self, request: _Request, sha256: bytes, size: int) -> None:
-        """Write the artifact's manifest once; one already stored under its id must be the same."""
+        """Write the artifact's manifest once; one already stored under its id must be the same.
+
+        A purge can take that one before it is read back: `IntegrityError`, and the put is to be repeated.
+        """
         manifest = _layout.Manifest(
             artifact_id=request.artifact_id,
             event_at=_ids.uuid7_time(request.artifact_id),

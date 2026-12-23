@@ -30,6 +30,7 @@ from ulduar._schema import (
     RedactionHistory,
     RedactionReason,
     RetentionHistory,
+    capped_keep_days,
 )
 from ulduar.config import NAME_PATTERN, check_name
 from ulduar.errors import ArchiveFormatError
@@ -140,7 +141,7 @@ def _load_fields(data: bytes, names: tuple[str, ...], noun: str, version: int) -
     """The JSON object in *data* when it has exactly *names* and `format` *version*; `ArchiveFormatError` otherwise."""
     try:
         raw = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):  # recursion: nested deeper than the decoder goes
         raise ArchiveFormatError(f"The {noun} is not valid JSON") from None
     if not isinstance(raw, dict):
         raise ArchiveFormatError(f"The {noun} is not a JSON object")
@@ -246,7 +247,7 @@ def check_marker(data: bytes) -> None:
     """Accept the marker of this library's format and version; `ArchiveFormatError` for any other."""
     try:
         marker = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         marker = None
     if not isinstance(marker, dict) or marker.get("format") != FORMAT_NAME:
         raise ArchiveFormatError("The archive root holds a foreign format marker")
@@ -504,7 +505,7 @@ class HistoryRetentionRecord:
                 project=_name(fields["project"], "project"),
                 history=cast(RetentionHistory, _choice(fields["history"], "history", HISTORIES)),
                 rule_id=_uuid7(fields["rule_id"], "rule_id"),
-                keep_days=_optional(fields["keep_days"], lambda v: _integer(v, "keep_days", 1)),
+                keep_days=_optional(fields["keep_days"], _keep_days),
                 rule_event_at=_event_at(fields["rule_event_at"], "rule_event_at"),
                 cutoff=_event_at(fields["cutoff"], "cutoff", micro=True),
                 rows_removed=_integer(fields["rows_removed"], "rows_removed", 0),
@@ -525,7 +526,7 @@ def decode_record(data: bytes) -> MaintenanceRecord:
     """The maintenance record in *data*, by its `type`; `ArchiveFormatError` for an unknown type or a bad record."""
     try:
         raw = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ArchiveFormatError("The record is not valid JSON") from None
     kind = raw.get("type") if isinstance(raw, dict) else None
     if not isinstance(kind, str) or kind not in _RECORD_TYPES:
@@ -577,6 +578,11 @@ def _integer(value: object, field: str, minimum: int) -> int:
     if type(value) is not int or value < minimum:
         raise _bad(field, f"an integer of at least {minimum}")
     return value
+
+
+def _keep_days(value: object) -> int:
+    """A record written before the limit may hold more; it is read as the limit."""
+    return capped_keep_days(_integer(value, "keep_days", 1))
 
 
 def _choice(value: object, field: str, allowed: tuple[str, ...]) -> str:

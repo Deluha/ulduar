@@ -199,6 +199,17 @@ def test_c8_forbidden_tracked() -> None:
     assert [line.split(":")[0] for line in out] == files[:6]
 
 
+@pytest.mark.parametrize("name", ["client.p12", ".pgpass"])
+def test_c8_p12_and_pgpass(name: str) -> None:
+    files = [name, f"certs/local/{name}"]
+    assert [line.split(":")[0] for line in cc.check_forbidden_tracked(files)] == files
+
+
+def test_c8_p12_and_pgpass_near_misses() -> None:
+    files = ["p12", "p12.py", "a.p12.md", "a.p123", "pgpass", "a/pgpass.py", "x.pgpass", ".pgpass.example", ".pgpassx"]
+    assert cc.check_forbidden_tracked(files) == []
+
+
 def test_c9_test_skips() -> None:
     bad = "import pytest\n@pytest.mark.skipif(True, reason='x')\ndef test_a():\n    pytest.skip('x')\n"
     out = cc.check_test_skips([("tests/test_a.py", bad), ("tests/conftest.py", bad)])

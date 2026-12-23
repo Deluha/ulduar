@@ -179,6 +179,8 @@ def _read_toml(path: Path) -> Mapping[str, Any]:
         raise ConfigurationError(f"Configuration file {path} does not exist") from e
     except OSError as e:
         raise ConfigurationError(f"Configuration file {path} could not be read: {e.strerror}") from e
+    except UnicodeDecodeError as e:
+        raise ConfigurationError(f"Configuration file {path} is not valid UTF-8: {e}") from e
     except tomllib.TOMLDecodeError as e:
         raise ConfigurationError(f"Configuration file {path} is not valid TOML: {e}") from e
 

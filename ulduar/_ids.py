@@ -16,6 +16,7 @@ _TIMESTAMP_BITS = 48
 _VERSION_SHIFT = 76
 _VARIANT_SHIFT = 62
 _RANDOM_BITS = 74
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def uuid7(unix_ms: int | None = None) -> uuid.UUID:
@@ -31,7 +32,18 @@ def uuid7(unix_ms: int | None = None) -> uuid.UUID:
 
 
 def uuid7_time(value: uuid.UUID) -> datetime:
-    """The UTC time (millisecond precision) a UUIDv7 carries; `ValueError` for any other version."""
+    """The UTC time (millisecond precision) a UUIDv7 carries.
+
+    `ValueError` for any other version, and for a time past the last one a `datetime` holds.
+    """
     if value.version != UUID_VERSION:  # `version` is None for a non-RFC 4122 variant
         raise ValueError(f"{value} is not a version 7 UUID")
-    return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=value.int >> 80)
+    try:
+        return _EPOCH + timedelta(milliseconds=value.int >> 80)
+    except OverflowError:
+        raise ValueError(f"{value} carries a time past the last time a datetime holds") from None
+
+
+def unix_ms(when: datetime) -> int:
+    """The whole Unix milliseconds of the aware datetime *when*, as `uuid7` takes them: `uuid7_time` inverted."""
+    return (when - _EPOCH) // timedelta(milliseconds=1)

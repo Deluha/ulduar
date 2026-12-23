@@ -22,6 +22,7 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 | `steps/0001_catalog.sql` | Step 1: roles, tables, functions, triggers, partitions, row-level security and grants |
 | `steps/0002_archive.sql` | Step 2 (additive): the archive's tables, the registration trigger, `artifact_is_archived`, the history list widened, the partition functions replaced |
 | `steps/0003_deletion_order.sql` | Step 3 (additive): `archive_deletion.first_recorded_at`, `artifact_is_archived` counting it, `pg_temp` named last in the `search_path` of `ensure_partitions` |
+| `steps/0004_retention_bounds.sql` | Step 4 (additive): no new retention rule keeps over 36,500 days; a registration takes its project's artifact retention lock, shared |
 
 ## How it works
 
@@ -73,15 +74,15 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 | `dataset` | Identified by project, scope, namespace, name; UUIDv7 id; unique on (project, scope, id) so an artifact can reference it with its scope |
 | `artifact` | Kind, SHA-256 checksum, size, origin (a path or id within the source, never an actor); its dataset must be in the artifact's own scope (foreign key on project, scope, dataset id); monthly UTC range partitions on `event_at` |
 | `lineage_edge` | Child derived from parent (artifact or dataset), optional `run_id`; monthly partitions; a trigger refuses a node outside the project (SQLSTATE `UL002`), a cycle (`UL001`), a transaction that is not READ COMMITTED (`UL003`) and a self-edge |
-| `history_retention_rule`, `history_retention_action`, `redaction` | The retention and redaction records of D40; never age out, never redacted |
+| `history_retention_rule`, `history_retention_action`, `redaction` | The retention and redaction records of D40; never age out, never redacted. A new rule's `keep_days` is at most 36,500 (step 4) |
 | `schema_ledger` | The ledger table (bootstrap) |
 
-### Schema overview (steps 2 and 3)
+### Schema overview (steps 2 to 4)
 
 | Object | Notes |
 |---|---|
-| `archive_registration` | An artifact whose object Hodir stored: one row per artifact, with the artifact's own scope and `event_at` and its `retention_class` (NULL: kept for ever). No foreign key to the partitioned `artifact` (making a partition would lock this table); the trigger `check_archive_registration` refuses an artifact that is not in the project with that scope and time (`UL002`, `UnknownRecordError`). Leaves only with its artifact, by retention |
-| `archive_retention_rule` | Retention rules per (project, class), appended by the ledger role; the latest wins. The recording role can only read it |
+| `archive_registration` | An artifact whose object Hodir stored: one row per artifact, with the artifact's own scope and `event_at` and its `retention_class` (NULL: kept for ever). No foreign key to the partitioned `artifact` (making a partition would lock this table); the trigger `check_archive_registration` refuses an artifact that is not in the project with that scope and time (`UL002`, `UnknownRecordError`), and takes the project's artifact retention lock first (step 4, below). Leaves only with its artifact, by retention |
+| `archive_retention_rule` | Retention rules per (project, class), appended by the ledger role; the latest wins. The recording role can only read it. A new rule's `keep_days` is at most 36,500 (step 4) |
 | `archive_deletion` | The record of every deletion from the archive: an intent, then its `confirmed` or `cancelled` outcome (one per intent), the cause (`retention`, `incomplete_put`, `purge`), and for a purge the reason. Never ages out, never redacted. `rule_id` is not a foreign key (a rebuild restores deletion records into an Archivum that may lack the rule). `first_recorded_at` (step 3) is NULL, except for a row a rebuild restored: the `recorded_at` it had in the lost Archivum |
 | `archive_check`, `archive_finding` | One verification or reconciliation and what it found per object; monthly partitions; age out through history retention |
 | `artifact_is_archived(project, artifact)` | True while the artifact has a registration and no confirmed deletion of its content (project, scope, checksum) was recorded after it. A registration counts from its `recorded_at`, a deletion from the earlier of `recorded_at` and `first_recorded_at` (step 3); never from a client's `event_at` |
@@ -95,6 +96,14 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 - `ensure_partitions` is the one `SECURITY DEFINER` function, so its `search_path` names `pg_temp` last (step 3):
   unnamed, the caller's temporary schema is searched first for types, and a recording role could have its own code run
   as the ledger role.
+- Step 4's limit on both rule tables is `NOT VALID`: a row recorded before it stays as it is, and is counted as
+  36,500 days.
+- A registration and artifact retention of one project take turns (step 4): `check_archive_registration` takes the
+  advisory lock `history.retention_lock_name(project_id, "artifact")` shared before it reads `artifact`, and
+  retention holds it exclusively until its deletion commits. A registration waits for a running or waiting retention
+  (PostgreSQL queues a new shared request behind a waiting exclusive one) up to `lock_timeout` (past it
+  `ArchivumUnavailable`, nothing recorded) and is refused if the artifact is gone; retention waits for an open
+  registration and then keeps the artifact. While no retention is waiting, registrations do not wait for each other.
 
 - Every id is a UUIDv7 whose time equals the row's `event_at` (a CHECK). `recorded_at` is the database's time: a
   `BEFORE INSERT` trigger (`stamp_recorded_at`) on every table that has it overwrites whatever the inserting role
@@ -148,15 +157,19 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   the session's time limits and returns its result; a driver error is raised as the package's exception, worded
   `<what> failed: ...`, and a package error or any other exception from `work` rolls the transaction back and passes
   through. With *event_ats*, the times of the partitioned rows `work` writes, a missing month is made and `work`
-  runs again, so it must then be safe to run twice.
+  runs again (at most three more times), so it must then be safe to run again.
 - A record id is a UUIDv7 made by the client; its time is the record's `event_at`. `register_artifact`'s
   `record_id` is the idempotency key: the same id with the same content returns the recorded artifact, with
-  other content raises `UlduarError`. A new id is made when none is given.
+  other content raises `UlduarError`. A new id is made when none is given. An origin redacted since the first
+  call matches whatever the retry gives (a `redaction` record says so; the value is not stored again).
 - An insert into a partitioned table whose month has no partition fails (`23514`, "no partition of relation");
   `insert_with_partition_retry` then calls `ulduar.ensure_partitions(event_at, 0)` in a transaction of its own
-  and runs the insert once more (the same id, so it cannot duplicate); a missing partition is told from any other
+  and runs the insert again (the same id, so it cannot duplicate); a missing partition is told from any other
   check violation by its SQLSTATE and by no constraint being named. Every distinct month of a call's rows is
-  made. Partitions are never created any other way (hard rule 7).
+  made. A retention run may drop the new, still empty partition before the insert reaches it, so creating and
+  inserting repeat while it is missing, at most three rounds. All these transactions share one `call_budget_s`;
+  when it is used up no further one starts (`ArchivumUnavailable`). Partitions are never created any other way
+  (hard rule 7).
 
 ### Lineage
 
@@ -170,7 +183,8 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   `register_artifact`'s `record_id`: each edge's `event_at` is the time of its id, the insert is
   `ON CONFLICT DO NOTHING`, an edge already recorded under its id with the same child, parent and run is
   returned as stored, and with other content the call raises `UlduarError("Lineage edge <id> is already
-  recorded with different content")` and records none.
+  recorded with different content")` and records none. Ids given are looked up before the insert, so a retry
+  succeeds after a node has aged out; a new edge to that node is still refused.
 - `ancestors(node, *, max_depth=None)` and `descendants(...)` are one recursive query each (bounded by
   `max_depth` when given), keeping each node once at its minimum depth; ordered by depth, kind and id; the
   node itself is not in the result; `max_depth` must be at least 1. A node the project does not hold, or that
@@ -200,13 +214,18 @@ ends with the transaction).
   names; one bare string is a `ValueError`; `ON CONFLICT DO NOTHING`), records the login role as a member and
   grants it `ulduar_recorder`. A login role belongs to one project: one already in another raises `UlduarError`
   naming role and project and keeps nothing; one that does not exist raises `UnknownRecordError`. Repeating it
-  changes nothing.
+  changes nothing. Project isolation does not bind a superuser, a role with `BYPASSRLS` or the owner of schema
+  `ulduar` (the ledger role): a login role that is one of these, or can become one through membership, directly or
+  not, raises `UlduarError` naming the role and the reason, before anything is written.
 - `declare_history_retention` appends a rule for a project and history (`artifact`, `lineage_edge`, `archive_check`,
   `archive_finding`); the rule
   recorded last wins; `keep_days=None` keeps for ever (also the state when no rule exists). Nothing is removed.
+  `keep_days` is 1 to 36,500 (100 years, `KEEP_DAYS_MAX`); more is a `ValueError` naming the limit.
   It takes the advisory lock of its (project, history) pair (`history.retention_lock_name`) first.
 - `apply_history_retention(dry_run=True)` takes the latest rule of every project and history that has a
-  `keep_days`; the cutoff is `now - keep_days`. A dry run counts the rows with `event_at` before the cutoff and
+  `keep_days`; the cutoff is `now - keep_days`, where `now` is the database's clock (`SELECT now()`, never the
+  client's), read once per run in the transaction that reads the rules and used by the whole run, a dry run too. A
+  stored `keep_days` over the limit is counted as the limit. A dry run counts the rows with `event_at` before the cutoff and
   changes nothing. Otherwise, per project and history, one transaction deletes those rows (maintenance
   `retention`) and appends a `history_retention_action` (rows removed, cutoff, rule); each such transaction first
   takes the lock of its pair and re-reads the latest rule: one declared since the rules were read that keeps for
@@ -215,6 +234,13 @@ ends with the transaction).
   `ulduar.drop_empty_partitions` drops the monthly partitions that ended before the earliest cutoff and hold no
   row, in a transaction of its own. A project's rows are never touched by another project's rule. With no
   limited rule nothing happens (one `info` log line). A very large delete is bound by the statement timeout.
+  A pair that fails is logged (`error`) and the others are still applied; it is not tried again in the run. When
+  the failure closed the connection (a transaction over the call budget: the server ends the session), the run goes
+  on, partition drop included, over a new one; if that cannot be opened, the run stops and the pairs left are
+  reported as not tried (a real run then drops no partition, and says so when it had removed rows). After
+  them a `UlduarError` of the first failure's class (`from` it; of the reconnect's when no pair failed) says how
+  many pairs failed, which first, and what was applied (project, history, rows); a failed partition drop is raised the same way, or named beside the pairs.
+  A dry run goes on the same way, drops no partition, and its error says what was counted.
 - An edge ages out by its own `lineage_edge` rule, not with the artifact or dataset it names: ancestors and
   descendants may therefore name a node whose record has aged out.
 - `redact` changes one field of one record and appends a `redaction` record, in one transaction (maintenance
@@ -241,11 +267,12 @@ ends with the transaction).
   `UnknownRecordError`. Every removal is checked before the first transaction, as `redact` and
   `declare_history_retention` check theirs (a redaction's history, field and reason; an action's history and
   `keep_days`; the redaction, action and rule ids UUIDv7; the wrong type), and a bad one is a `ValueError` with nothing applied. The
-  steps are loaded once per call. A restored rule is a new row whose `recorded_at` is the database's now, so it would win as the
-  latest rule over one the Archivum already holds; when that rule's `event_at` is later than the restored rule's, a new
-  rule record (a new id) repeating its `keep_days` is appended in the same transaction, after the retention lock of
-  the pair, so the rule in force is unchanged (an `info` line says so). With no later rule the restored one is the
-  latest and nothing else is appended.
+  steps are loaded once per call. A restored rule never becomes a rule to delete under: its row's `recorded_at` is
+  the database's now, so a new rule record (a new id) is always appended right after it, in the same transaction and
+  under the retention lock of the pair (an `info` line says which). It repeats the `keep_days` of the rule in force
+  when that rule's `event_at` is later than the restored rule's, so what was declared since stays in force;
+  otherwise it keeps for ever, and `apply_history_retention` deletes nothing of that project and history until
+  `declare_history_retention` is called again. An action already recorded appends nothing.
 
 ## Interfaces & contracts
 
@@ -274,20 +301,20 @@ ends with the transaction).
   origin, dataset_id, event_at, recorded_at)`, each with a `ref -> NodeRef`; `RetentionAction` as above.
 - Ledger role: `onboard_project(config, project, login_role, *, scopes=("default",)) -> Project`;
   `declare_history_retention(config, project, history, keep_days) -> RetentionRule(rule_id, project, history,
-  keep_days, event_at)`; `apply_history_retention(config, *, dry_run=True, now=None) -> list[RetentionResult(
+  keep_days, event_at)`; `apply_history_retention(config, *, dry_run=True) -> list[RetentionResult(
   project, history, rule_id, cutoff, rows, dry_run)]`; `redact(config, project, history, record_id, field,
   reason, *, redaction_id=None) -> Redaction(redaction_id, project, history, record_id, field, reason,
   event_at)`; `reapply_removals(config, removals) -> ReapplyResult(applied, already_present, missing_targets)`.
 - `Connection` (`psycopg.Connection[TupleRow]`) is exported for the callbacks of `Catalog.transaction`.
 - Constants: `ARTIFACT_KINDS` (re-exported from `ulduar/_schema.py`; a test holds it equal to the `artifact_kind`
   rows); in `ulduar/_schema.py`: `HISTORIES` (a test holds it equal to the schema's CHECK list),
-  `REDACTABLE_FIELDS`, `REDACTION_REASONS`; in `history.py`: `MAINTENANCE_SETTING`.
+  `REDACTABLE_FIELDS`, `REDACTION_REASONS`, `KEEP_DAYS_MAX`; in `history.py`: `MAINTENANCE_SETTING`.
 - Exceptions: `ConfigurationError`, `SchemaVersionError`, `LedgerError`, `ArchivumUnavailable` and the other
   members of `ulduar.errors`.
 - Library log lines (loggers `ulduar.freya.*`, no handler of their own): `info` per applied step
   (`ledger`), per month in which a call made at least one partition (`_records`, with the count), per
-  onboarding, retention action and redaction (`history`); none carries a connection string, a password or a
-  recorded value.
+  onboarding, retention action and redaction (`history`), and `error` per retention pair that fails and for a
+  failed partition drop (`history`); none carries a connection string, a password or a recorded value.
 
 ## Extending
 

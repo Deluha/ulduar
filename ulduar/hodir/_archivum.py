@@ -20,7 +20,13 @@ from uuid import UUID
 from psycopg import sql
 
 from ulduar import _ids
-from ulduar._schema import ARCHIVE_REGISTRATION, ARTIFACT_IS_ARCHIVED, advisory_xact_lock, qualified
+from ulduar._schema import (
+    ARCHIVE_REGISTRATION,
+    ARTIFACT_IS_ARCHIVED,
+    advisory_xact_lock,
+    capped_keep_days,
+    qualified,
+)
 from ulduar.errors import UlduarError, UnknownRecordError
 from ulduar.freya import Artifact, Connection, Dataset, Project
 from ulduar.hodir._layout import DeletionRecord, HistoryRetentionRecord, MaintenanceRecord, RedactionRecord
@@ -77,6 +83,9 @@ _LIVE_REGISTRATIONS = sql.SQL(
     " WHERE r.project_id = %(project_id)s AND (%(scope)s::text IS NULL OR r.scope = %(scope)s)"
     " AND {archived}(r.project_id, r.artifact_id) ORDER BY r.scope, x.checksum, r.artifact_id"
 ).format(registration=ARCHIVE_REGISTRATION, artifact=qualified("artifact"), archived=ARTIFACT_IS_ARCHIVED)
+_HAS_LIVE_REGISTRATION = sql.SQL(
+    "SELECT EXISTS (SELECT 1 FROM {registration} r WHERE r.project_id = %s AND {archived}(r.project_id, r.artifact_id))"
+).format(registration=ARCHIVE_REGISTRATION, archived=ARTIFACT_IS_ARCHIVED)
 _ADDRESS_ARTIFACTS = sql.SQL(
     "SELECT r.artifact_id FROM {registration} r"
     " JOIN {artifact} x ON x.project_id = r.project_id AND x.artifact_id = r.artifact_id AND x.event_at = r.event_at"
@@ -262,8 +271,12 @@ def lock_retention(tx: Connection, project_id: UUID, retention_class: str) -> No
 
 
 def latest_rules(tx: Connection, project_id: UUID) -> dict[str, LatestRule]:
-    """The latest rule of each retention class of the project, by `recorded_at DESC, rule_id DESC`."""
-    return {row[0]: LatestRule(*row[1:]) for row in tx.execute(_LATEST_RULES, (project_id,)).fetchall()}
+    """The latest rule of each retention class of the project, by `recorded_at DESC, rule_id DESC`.
+
+    A stored `keep_days` over the limit is read as the limit.
+    """
+    rows = tx.execute(_LATEST_RULES, (project_id,)).fetchall()
+    return {name: LatestRule(rule_id, capped_keep_days(days), newest) for name, rule_id, days, newest in rows}
 
 
 def insert_rule(
@@ -292,6 +305,12 @@ def live_registrations(tx: Connection, project_id: UUID, scope: str | None) -> l
     """Every registration of the scope (None: of every scope) whose artifact is archived, by scope and checksum."""
     rows = tx.execute(_LIVE_REGISTRATIONS, {"project_id": project_id, "scope": scope}).fetchall()
     return [LiveRegistration(*row) for row in rows]
+
+
+def has_live_registration(tx: Connection, project_id: UUID) -> bool:
+    """True when the project has a registration, in any scope, whose artifact is archived."""
+    row = tx.execute(_HAS_LIVE_REGISTRATION, (project_id,)).fetchone()
+    return bool(row and row[0])
 
 
 def address_artifacts(tx: Connection, project_id: UUID, scope: str, checksum: bytes) -> list[UUID]:
@@ -432,14 +451,6 @@ def hold_lock_through_delete(tx: Connection) -> None:
     )
 
 
-def database_now(tx: Connection) -> datetime:
-    """The database's clock, as of the start of the transaction: the time every grace period is measured against."""
-    row = tx.execute("SELECT now()").fetchone()
-    assert row is not None
-    now: datetime = row[0]
-    return now
-
-
 def project_scopes(tx: Connection, project_id: UUID) -> list[str]:
     """The project's scopes, by name."""
     return [row[0] for row in tx.execute(_SELECT_SCOPES, (project_id,)).fetchall()]
@@ -478,7 +489,13 @@ def maintenance_records(tx: Connection, project: Project) -> list[MaintenanceRec
     for row in tx.execute(_ALL_REDACTIONS, (project.project_id,)).fetchall():
         records.append(RedactionRecord(row[0], row[1], project.name, row[2], row[3], row[4], row[5]))
     for row in tx.execute(_ALL_ACTIONS, (project.project_id,)).fetchall():
-        records.append(HistoryRetentionRecord(row[0], row[1], project.name, *row[2:]))
+        action_id, event_at, history, rule_id, keep_days, *applied = row
+        # The days as applied: a rule stored with more than the limit still gives a record that can be read.
+        records.append(
+            HistoryRetentionRecord(
+                action_id, event_at, project.name, history, rule_id, capped_keep_days(keep_days), *applied
+            )
+        )
     return records
 
 

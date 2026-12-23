@@ -218,6 +218,21 @@ def test_transaction_over_the_call_budget_is_unavailable(archivum: Archivum, tmp
     assert time.monotonic() - started < 4
 
 
+def test_a_transaction_may_be_given_what_is_left_of_the_call_budget(archivum: Archivum, tmp_path: Path) -> None:
+    config = archivum.config(tmp_path, call_budget_s=90)
+    with _db.open_connection(config.archivum.dsn_env, config.archivum) as conn:
+        with _db.transaction(conn, config.archivum, budget_left_s=2.5) as inside:
+            row = inside.execute("SELECT current_setting('transaction_timeout')").fetchone()
+        assert row == ("2500ms",)
+        # nothing left is one millisecond, never 0, which would switch the limit off
+        with (
+            pytest.raises(psycopg.Error) as caught,
+            _db.transaction(conn, config.archivum, budget_left_s=0) as inside,
+        ):
+            inside.execute("SELECT pg_sleep(0.5)")
+        assert caught.value.sqlstate == "25P04"
+
+
 def test_lock_wait_over_the_lock_timeout_is_unavailable(archivum: Archivum, tmp_path: Path) -> None:
     config = archivum.config(tmp_path, lock_timeout_s=1)
     with archivum.superuser() as holder:

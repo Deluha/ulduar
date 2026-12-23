@@ -289,17 +289,18 @@ class DirectoryStore:
         with os.scandir(directory) as entries:
             for entry in entries:
                 key = key_prefix + entry.name
-                if entry.is_dir(follow_symlinks=False):
-                    child = _step(directory, entry.name, key, create=False)
-                    if child is not None:
-                        try:
-                            self._scan(child, key + "/", found)
-                        finally:
-                            os.close(child)
-                elif entry.is_file(follow_symlinks=False):
-                    found.append((key, entry.stat(follow_symlinks=False)))
-                else:
-                    logger.warning("skipped %s: a symbolic link or special file is not an archived object", key)
+                with suppress(FileNotFoundError):  # removed since it was listed: not stored any more
+                    if entry.is_dir(follow_symlinks=False):
+                        child = _step(directory, entry.name, key, create=False)
+                        if child is not None:
+                            try:
+                                self._scan(child, key + "/", found)
+                            finally:
+                                os.close(child)
+                    elif entry.is_file(follow_symlinks=False):
+                        found.append((key, entry.stat(follow_symlinks=False)))
+                    else:
+                        logger.warning("skipped %s: a symbolic link or special file is not an archived object", key)
 
 
 def _is_temporary(key: str) -> bool:
@@ -318,7 +319,11 @@ class DirectoryDeletingStore(DirectoryStore):
                 os.fsync(parent)
 
     def any_version_left(self, key: str) -> bool:
-        return self.head(key) is not None
+        return self.version_size(key) is not None
+
+    def version_size(self, key: str) -> int | None:
+        stored = self.head(key)
+        return None if stored is None else stored.size
 
 
 def open_directory_store(settings: ArchiveSettings, *, deleting: bool) -> WritingStore | DeletingStore:

@@ -14,8 +14,9 @@ import logging
 from collections.abc import Iterable
 from datetime import datetime
 from typing import NamedTuple
+from uuid import UUID
 
-from ulduar.errors import ArchiveFormatError, UlduarError, UnknownRecordError
+from ulduar.errors import ArchiveFormatError, IntegrityError, UlduarError, UnknownRecordError
 from ulduar.freya import Artifact, Catalog, Connection, Dataset
 from ulduar.hodir import _archivum, _layout
 from ulduar.hodir._store import StoredObject, WritingStore, read_small
@@ -33,17 +34,19 @@ class ListedManifest(NamedTuple):
 def register_object(
     catalog: Catalog, store: WritingStore, artifact: Artifact, key: str, size: int, retention_class: str | None
 ) -> bool:
-    """Record the registration of *artifact* under the address lock if the object at *key* is there; False if not.
+    """Record the registration of *artifact* under the address lock if its object and manifest are there.
 
-    The check and the insert are one transaction under the lock a deletion of the address takes, so a deletion that
-    races the registration either finishes first (the object is gone, False) or waits for it (H15).
+    False, and nothing recorded, when the object at *key* is missing or of another size or the artifact's manifest
+    is missing. The check and the insert are one transaction under the lock a deletion of the address takes, so a
+    deletion that races the registration either finishes first (False) or waits for it (H15). The manifest is asked
+    for as well as the object: a purge removes it as a stray, and the same content can be back by then.
     """
     project_id = catalog.project.project_id
+    manifest = _layout.manifest_key(catalog.project.name, artifact.scope, artifact.artifact_id)
 
     def work(tx: Connection) -> bool:
         _archivum.lock_address(tx, project_id, artifact.scope, artifact.checksum)
-        stored = store.head(key)
-        if stored is None or stored.size != size:
+        if not _holds(store, key, size, manifest):
             return False
         _archivum.insert_registration(tx, project_id, artifact.scope, artifact, retention_class)
         return True
@@ -51,14 +54,23 @@ def register_object(
     return catalog.transaction(f"Registering archived artifact {artifact.artifact_id}", work)
 
 
+def _holds(store: WritingStore, key: str, size: int, manifest: str) -> bool:
+    """True when the store has the object at *key*, of *size* bytes, and the manifest at *manifest*."""
+    stored = store.head(key)
+    return stored is not None and stored.size == size and store.head(manifest) is not None
+
+
 def unregistered_manifests(
-    catalog: Catalog, store: WritingStore, scope: str, *, since: datetime | None = None
+    catalog: Catalog, store: WritingStore, scope: str, *, since: datetime | None = None, skip_unreadable: bool = False
 ) -> list[ListedManifest]:
     """The manifests of *scope* (from the month of *since* on) whose artifact has no registration, read and checked.
 
     A key under `_manifests` that is not a manifest key is skipped with a warning. A manifest that does not decode,
     or that names another project, scope or artifact than its key does, is an `ArchiveFormatError` naming the key,
-    never the content: nothing is adopted or removed on the strength of a manifest that cannot be trusted.
+    never the content: nothing is adopted or removed on the strength of a manifest that cannot be trusted. With
+    *skip_unreadable* (a purge, which one such manifest must not block) it is left out with a warning instead, as is
+    one the store refuses or no longer has (`IntegrityError`). `ArchiveUnavailable` propagates either way: a store
+    that cannot hand a manifest over now says nothing about it.
     """
     project = catalog.project
     registered = catalog.transaction(
@@ -75,13 +87,25 @@ def unregistered_manifests(
         if artifact_id in registered or not _layout.is_since(artifact_id, since):
             continue
         try:
-            manifest = _layout.Manifest.decode(read_small(store, stored.key))
-        except ArchiveFormatError as e:
-            raise ArchiveFormatError(f"The manifest {stored.key} cannot be read: {e}") from None
-        if (manifest.project, manifest.scope, manifest.artifact_id) != (project.name, scope, artifact_id):
-            raise ArchiveFormatError(f"The manifest {stored.key} names another project, scope or artifact than its key")
+            manifest = _read_manifest(store, stored.key, (project.name, scope, artifact_id))
+        except (ArchiveFormatError, IntegrityError) as e:
+            if not skip_unreadable:
+                raise
+            logger.warning("left the manifest %s in the archive: %s", stored.key, e)
+            continue
         found.append(ListedManifest(stored, manifest))
     return found
+
+
+def _read_manifest(store: WritingStore, key: str, identity: tuple[str, str, UUID]) -> _layout.Manifest:
+    """The manifest at *key*; `ArchiveFormatError` unless it decodes and names the *identity* its key does."""
+    try:
+        manifest = _layout.Manifest.decode(read_small(store, key))
+    except ArchiveFormatError as e:
+        raise ArchiveFormatError(f"The manifest {key} cannot be read: {e}") from None
+    if (manifest.project, manifest.scope, manifest.artifact_id) != identity:
+        raise ArchiveFormatError(f"The manifest {key} names another project, scope or artifact than its key")
+    return manifest
 
 
 def _artifact_of(catalog: Catalog, manifest: _layout.Manifest) -> Artifact:
@@ -113,14 +137,21 @@ def _artifact_of(catalog: Catalog, manifest: _layout.Manifest) -> Artifact:
 
 
 def adopt_manifest(catalog: Catalog, store: WritingStore, manifest: _layout.Manifest) -> Artifact | None:
-    """Register the artifact *manifest* describes, under its id, with its retention class; None if its object is gone.
+    """Register the artifact *manifest* describes, under its id, with its retention class; None if it cannot be.
+
+    That is when its object is gone or of another size, or the manifest is no longer in the store.
 
     The artifact is registered from the manifest unless the catalog holds it (then its origin and dataset stay as
     they are); its dataset is the manifest's when the Archivum holds that dataset in the scope, else none (the
-    caller compares `dataset_id` with the manifest's to count those).
+    caller compares `dataset_id` with the manifest's to count those). Nothing is written when the first look, before
+    the artifact is registered, finds the object or the manifest gone or the object of another size.
     """
+    project = catalog.project.name
+    key = _layout.object_key(project, manifest.scope, manifest.checksum)
+    stored = _layout.manifest_key(project, manifest.scope, manifest.artifact_id)
+    if not _holds(store, key, manifest.size, stored):  # before the artifact is registered
+        return None
     artifact = _artifact_of(catalog, manifest)
-    key = _layout.object_key(catalog.project.name, manifest.scope, manifest.checksum)
     if not register_object(catalog, store, artifact, key, manifest.size, manifest.retention_class):
         return None
     logger.info("adopted artifact %s from its manifest", artifact.artifact_id)
@@ -132,14 +163,17 @@ def adopt_all(
 ) -> tuple[list[Artifact], int]:
     """Adopt each manifest: the artifacts registered, and how many of them lost the dataset their manifest names.
 
-    A manifest whose object is gone is logged and left out.
+    A manifest that is gone, or whose object is gone or of another size, is logged and left out.
     """
     adopted: list[Artifact] = []
     datasets_missing = 0
     for manifest in manifests:
         artifact = adopt_manifest(catalog, store, manifest)
         if artifact is None:
-            logger.warning("manifest %s was not adopted: its object is gone", manifest.artifact_id)
+            logger.warning(
+                "manifest %s was not adopted: it is gone, or its object is gone or of another size",
+                manifest.artifact_id,
+            )
             continue
         adopted.append(artifact)
         datasets_missing += manifest.dataset_id is not None and artifact.dataset_id is None

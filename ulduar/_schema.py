@@ -8,7 +8,7 @@ the sets the schema's CHECK constraints and the `artifact_kind` rows of step 1 a
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal, get_args, overload
 from uuid import UUID
 
 import psycopg
@@ -37,6 +37,8 @@ CHECKSUM_BYTES = 32
 NAMESPACE_MAX = 200
 NAME_MAX = 500
 ORIGIN_MAX = 1000
+# The longest a retention rule, of a history or of an archive class, may keep something: 100 years.
+KEEP_DAYS_MAX = 36_500
 
 
 def qualified(name: str) -> sql.Identifier:
@@ -76,6 +78,25 @@ def check_kind(kind: str) -> None:
     """`ValueError` unless *kind* is one of `ARTIFACT_KINDS`."""
     if kind not in ARTIFACT_KINDS:
         raise ValueError(f"Artifact kind {kind!r} is not one of {', '.join(ARTIFACT_KINDS)}")
+
+
+@overload
+def capped_keep_days(keep_days: int) -> int: ...
+@overload
+def capped_keep_days(keep_days: None) -> None: ...
+def capped_keep_days(keep_days: int | None) -> int | None:
+    """A stored `keep_days` as it is read: more than `KEEP_DAYS_MAX` is the limit; None (for ever) stays None."""
+    return None if keep_days is None else min(keep_days, KEEP_DAYS_MAX)
+
+
+def check_keep_days(keep_days: int | None) -> None:
+    """`ValueError` unless *keep_days* is None (for ever) or an integer of 1 to `KEEP_DAYS_MAX`."""
+    if keep_days is None:
+        return
+    if isinstance(keep_days, bool) or not isinstance(keep_days, int) or keep_days < 1:
+        raise ValueError(f"keep_days {keep_days!r} must be a positive integer or None")
+    if keep_days > KEEP_DAYS_MAX:
+        raise ValueError(f"keep_days is over the limit of {KEEP_DAYS_MAX} days")
 
 
 def check_checksum(checksum: bytes) -> None:

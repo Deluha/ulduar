@@ -1,8 +1,8 @@
-"""ulduar.freya.ledger: the schema ledger, what steps 1 and 2 build, and the refusals of an unsupported schema.
+"""ulduar.freya.ledger: the schema ledger, what its steps build, and the refusals of an unsupported schema.
 
 The changing-own-schema checklist: "applies every step in order to an empty database" and "running the
-ledger again applies no step" are covered below, and step 2 is applied over an Archivum installed with step 1
-only, whose rows must survive (no release has shipped a step yet, so step 1 is the previous schema).
+ledger again applies no step" are covered below, and each later step is applied over an Archivum installed
+with the ones before it, whose rows must survive.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from psycopg.rows import TupleRow
 from tests.conftest import PARTITION_LOCK_KEY, Archivum, count, wait_until_blocked
 from ulduar import _db
 from ulduar._ids import uuid7, uuid7_time
+from ulduar._schema import KEEP_DAYS_MAX
 from ulduar.config import Config
 from ulduar.errors import (
     ConfigurationError,
@@ -51,6 +52,7 @@ from ulduar.freya.ledger import (
 STEP_ONE_FILE = "0001_catalog.sql"
 STEP_TWO_FILE = "0002_archive.sql"
 STEP_THREE_FILE = "0003_deletion_order.sql"
+STEP_FOUR_FILE = "0004_retention_bounds.sql"
 APPLIED_LOG = "applied Archivum schema step"
 PARTITIONED = ("lineage_edge", "artifact", "archive_check", "archive_finding")
 BREAKING_TWO = (
@@ -184,17 +186,19 @@ def test_install_applies_every_step_in_order_to_an_empty_database_and_records_th
     caplog.set_level(logging.INFO, logger="ulduar.freya.ledger")
     status = install(archivum.config(tmp_path))
     assert status == SchemaStatus(
-        applied_step=3, known_step=3, pending=(), min_library_version="0.1.0", compatible=True
+        applied_step=4, known_step=4, pending=(), min_library_version="0.1.0", compatible=True
     )
-    one, two, three = ledger_rows(archivum)
+    one, two, three, four = ledger_rows(archivum)
     assert one[:3] == (1, "catalog", "additive") and one[4] == "0.1.0"
     assert one[3] == sha256(real_step_one()).digest()
     assert two[:3] == (2, "archive", "additive") and two[4] == "0.1.0"
     assert two[3] == sha256((files("ulduar.freya") / "steps" / STEP_TWO_FILE).read_bytes()).digest()
     assert three[:3] == (3, "deletion_order", "additive") and three[4] == "0.1.0"
     assert three[3] == sha256((files("ulduar.freya") / "steps" / STEP_THREE_FILE).read_bytes()).digest()
-    assert one[5] and two[5] and three[5]
-    assert applied_log_count(caplog) == 3
+    assert four[:3] == (4, "retention_bounds", "additive") and four[4] == "0.1.0"
+    assert four[3] == sha256((files("ulduar.freya") / "steps" / STEP_FOUR_FILE).read_bytes()).digest()
+    assert one[5] and two[5] and three[5] and four[5]
+    assert applied_log_count(caplog) == 4
 
 
 def test_a_second_install_applies_nothing(archivum: Archivum, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -294,9 +298,9 @@ def test_two_installs_at_once_apply_the_step_once_and_both_succeed(
     config = archivum.config(tmp_path, lock_timeout_s=60)
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = [f.result() for f in [pool.submit(install, config), pool.submit(install, config)]]
-    assert all(s.applied_step == 3 and s.pending == () for s in statuses)
-    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3]
-    assert applied_log_count(caplog) == 3
+    assert all(s.applied_step == 4 and s.pending == () for s in statuses)
+    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3, 4]
+    assert applied_log_count(caplog) == 4
 
 
 def test_a_ledger_lock_held_beyond_the_lock_timeout_is_a_ledger_error(archivum: Archivum, tmp_path: Path) -> None:
@@ -305,7 +309,7 @@ def test_a_ledger_lock_held_beyond_the_lock_timeout_is_a_ledger_error(archivum: 
         holder.execute("SELECT pg_advisory_lock(%s)", (LEDGER_LOCK_KEY,))
         with pytest.raises(LedgerError, match="ledger lock"):
             install(config)
-    assert install(config).applied_step == 3
+    assert install(config).applied_step == 4
 
 
 # --- check_schema and schema_status ---
@@ -338,15 +342,15 @@ def test_an_unknown_applied_breaking_step_is_refused_and_an_additive_one_accepte
 ) -> None:
     insert = (
         "INSERT INTO ulduar.schema_ledger (step, name, kind, checksum, min_library_version, applied_by_version)"
-        " VALUES (4, 'from_the_future', %s, decode(repeat('01', 32), 'hex'), '0.1.0', '9.9.9')"
+        " VALUES (5, 'from_the_future', %s, decode(repeat('01', 32), 'hex'), '0.1.0', '9.9.9')"
     )
     with archivum.superuser() as su:
         su.execute(insert, ("additive",))
     with ledger_connection(installed) as conn:
         status = check_schema(conn, load_steps())
-    assert (status.applied_step, status.known_step, status.compatible) == (4, 3, True)
+    assert (status.applied_step, status.known_step, status.compatible) == (5, 4, True)
     with archivum.superuser() as su:
-        su.execute("UPDATE ulduar.schema_ledger SET kind = 'breaking' WHERE step = 4")
+        su.execute("UPDATE ulduar.schema_ledger SET kind = 'breaking' WHERE step = 5")
     with ledger_connection(installed) as conn, pytest.raises(SchemaVersionError, match="from_the_future"):
         check_schema(conn, load_steps())
     with pytest.raises(SchemaVersionError, match="from_the_future"):
@@ -660,12 +664,12 @@ def test_step_two_applies_over_step_one_and_the_rows_of_step_one_stay(archivum: 
     with archivum.superuser() as su:
         assert su.execute("SELECT to_regclass('ulduar.archive_registration')").fetchone() == (None,)
     status = install(config)
-    assert (status.applied_step, status.pending) == (3, ())
+    assert (status.applied_step, status.pending) == (4, ())
     with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
         assert inside.execute("SELECT artifact_id FROM ulduar.artifact").fetchall() == [(artifact,)]
         insert_registration(inside, project, artifact)
         insert_history_rule(inside, project, "archive_check")
-    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3]
+    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3, 4]
 
 
 # --- what step 3 builds ---
@@ -684,10 +688,66 @@ def test_step_three_applies_over_steps_one_and_two_and_old_deletion_rows_stay_re
             " stage, cause) VALUES (%s, %s, %s, 'default', %s, 0, 'intent', 'incomplete_put')",
             (project, deletion_id, uuid7_time(deletion_id), b"\x00" * 32),
         )
-    assert install(config).applied_step == 3
+    assert install(config).applied_step == 4
     with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
         rows = inside.execute("SELECT deletion_id, first_recorded_at FROM ulduar.archive_deletion").fetchall()
     assert rows == [(deletion_id, None)]
+
+
+# --- what step 4 builds ---
+
+RULE_TABLES = ("history_retention_rule", "archive_retention_rule")
+
+
+def insert_rule(conn: Connection, table: str, project_id: uuid.UUID, keep_days: int | None) -> None:
+    """One rule of the retention rule table *table*, keeping *keep_days* days."""
+    rule_id = uuid7()
+    inserts = {
+        "history_retention_rule": (
+            "INSERT INTO ulduar.history_retention_rule (project_id, rule_id, event_at, keep_days, history)"
+            " VALUES (%s, %s, %s, %s, 'artifact')"
+        ),
+        "archive_retention_rule": (
+            "INSERT INTO ulduar.archive_retention_rule (project_id, rule_id, event_at, keep_days, retention_class,"
+            " keep_newest, shortening_confirmed) VALUES (%s, %s, %s, %s, 'c', 1, false)"
+        ),
+    }
+    conn.execute(inserts[table], (project_id, rule_id, uuid7_time(rule_id), keep_days))
+
+
+def rows_of(archivum: Archivum, *tables: str) -> list[list[TupleRow]]:
+    """Every row of each of *tables*, whole, as the superuser reads it."""
+    select = psycopg.sql.SQL("SELECT * FROM {} ORDER BY 1, 2, 3")
+    with archivum.superuser() as su:
+        return [su.execute(select.format(psycopg.sql.Identifier("ulduar", t))).fetchall() for t in tables]
+
+
+def test_step_four_applies_over_steps_one_to_three_and_binds_only_new_rules_to_the_limit(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = archivum.config(tmp_path)
+    assert _install(config, load_steps()[:3], allow_breaking=False).applied_step == 3
+    with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
+        project = seed_project(inside)
+        insert_registration(inside, project, insert_artifact(inside, project))
+        for table in RULE_TABLES:
+            insert_rule(inside, table, project, 2_000_000_000)
+    stored = (*RULE_TABLES, "artifact", "archive_registration")
+    before = rows_of(archivum, *stored)
+    assert install(config).applied_step == 4
+    assert rows_of(archivum, *stored) == before and all(before)
+    assert KEEP_DAYS_MAX == 36_500  # the limit the step's SQL states
+    for table in RULE_TABLES:
+        limit = f"{table}_keep_days_limit"
+        with ledger_connection(config) as conn:
+            with pytest.raises(psycopg.errors.CheckViolation, match=limit):
+                with _db.transaction(conn, config.archivum) as inside:
+                    insert_rule(inside, table, project, KEEP_DAYS_MAX + 1)
+            with _db.transaction(conn, config.archivum) as inside:
+                insert_rule(inside, table, project, KEEP_DAYS_MAX)
+                insert_rule(inside, table, project, None)
+        with archivum.superuser() as su, pytest.raises(psycopg.errors.CheckViolation, match=limit):
+            insert_rule(su, table, project, KEEP_DAYS_MAX + 1)
 
 
 def test_a_restored_deletion_time_that_cannot_be_read_back_is_refused(archivum: Archivum, installed: Config) -> None:

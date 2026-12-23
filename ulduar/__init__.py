@@ -1,7 +1,7 @@
 """Project Ulduar: a vault and observatory for data projects.
 
-The components (Freya, Hodir, Thorim, Algalon, Mimiron) arrive phase by phase;
-see ROADMAP.md. Until then the package only states its version.
+Freya (catalog and lineage) and Hodir (cold archive) are built, each behind its own
+facade, `ulduar.freya` and `ulduar.hodir`; the other components arrive phase by phase, see ROADMAP.md.
 """
 
 from importlib.metadata import PackageNotFoundError, version

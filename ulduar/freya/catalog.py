@@ -4,8 +4,8 @@ Input: a `Config` (the recording role's connection string is named by `archivum.
 which yields a `Catalog` holding one connection, and the records it returns (`_records`). Every `Catalog` call
 is one transaction; the recording role can only select and insert, and row-level security shows it only its
 own project, so nothing here can touch another project or change recorded history. A partitioned insert that
-meets a month without a partition creates it once through the step's own function and retries
-(`insert_with_partition_retry`, shared with lineage).
+meets a month without a partition creates it through the step's own function and retries, again if a
+retention run dropped it in between (`insert_with_partition_retry`, shared with lineage).
 """
 
 from __future__ import annotations
@@ -67,6 +67,9 @@ _ARTIFACT_COLUMNS = _columns(
     "event_at",
     "recorded_at",
 )
+_SELECT_ORIGIN_REDACTION = sql.SQL(
+    "SELECT 1 FROM {} WHERE project_id = %s AND history = 'artifact' AND record_id = %s AND field = 'origin' LIMIT 1"
+).format(qualified("redaction"))
 _INSERT_DATASET = sql.SQL(
     "INSERT INTO {table} (project_id, scope, dataset_id, namespace, name, event_at) VALUES (%s, %s, %s, %s, %s, %s)"
     " ON CONFLICT (project_id, scope, namespace, name) DO NOTHING RETURNING {columns}"
@@ -125,8 +128,8 @@ class Catalog:
         The hook through which Ulduar's other components (Hodir now, Thorim and Algalon later) record on the
         job's one connection (H23): the transaction carries the session's time limits, and a driver error is
         raised as the package's exception, worded `<what> failed: ...`. With *event_ats*, the times of the
-        partitioned rows *work* writes, a month without a partition is created once and *work* runs again, so
-        *work* must be safe to run twice.
+        partitioned rows *work* writes, a month without a partition is created and *work* runs again (at most
+        three more times, all within one `call_budget_s`), so *work* must be safe to run again.
         """
         if event_ats:
             with _db.translated(what):
@@ -175,8 +178,9 @@ class Catalog:
         """Record an artifact: its *kind*, SHA-256 *checksum* (32 bytes) and *size* in bytes.
 
         *record_id* (a UUIDv7) is the idempotency key: registering the same id again with the same content
-        returns the recorded artifact, with different content raises `UlduarError`. The id's time is the
-        artifact's `event_at`; a month without a partition gets one created, once, and the insert retried.
+        returns the recorded artifact, with different content raises `UlduarError`. After the recorded origin
+        was redacted, the retry's origin is not compared and not stored again. The id's time is the artifact's
+        `event_at`; a month without a partition gets one created and the insert retried.
         """
         _check_artifact(kind, checksum, size, origin)
         scope = self._scope(scope)
@@ -192,18 +196,7 @@ class Catalog:
             if row is not None:
                 return Artifact(*row)
             existing = _select_artifact(tx, project_id, artifact_id)  # the id was recorded before
-            if (
-                existing is None
-                or (
-                    existing.scope,
-                    existing.kind,
-                    existing.checksum,
-                    existing.size,
-                    existing.origin,
-                    existing.dataset_id,
-                )
-                != content
-            ):
+            if existing is None or not _holds(tx, existing, content):
                 raise UlduarError(f"Artifact {artifact_id} is already recorded with different content")
             return existing
 
@@ -280,6 +273,19 @@ class Catalog:
 def _select_artifact(tx: Connection, project_id: UUID, artifact_id: UUID) -> Artifact | None:
     row = tx.execute(_SELECT_ARTIFACT, (project_id, artifact_id)).fetchone()
     return None if row is None else Artifact(*row)
+
+
+def _holds(tx: Connection, stored: Artifact, content: tuple[object, ...]) -> bool:
+    """Whether *stored* holds *content*: scope, kind, checksum, size, origin and dataset id.
+
+    A redacted origin stands for whatever the retry gives: the value is gone and is never stored again.
+    """
+    scope, kind, checksum, size, origin, dataset_id = content
+    if stored.origin is None and origin is not None:
+        if tx.execute(_SELECT_ORIGIN_REDACTION, (stored.project_id, stored.artifact_id)).fetchone() is not None:
+            origin = None
+    held = (stored.scope, stored.kind, stored.checksum, stored.size, stored.origin, stored.dataset_id)
+    return held == (scope, kind, checksum, size, origin, dataset_id)
 
 
 def _resolve_project(tx: Connection, name: str, scope: str) -> Project:

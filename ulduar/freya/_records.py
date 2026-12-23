@@ -8,6 +8,7 @@ schema's names, vocabularies and validators are in `ulduar._schema`.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 # `INSERT` into a partitioned table whose month has no partition: check_violation, and no constraint is named.
 _CHECK_VIOLATION = "23514"
+# How often the missing partitions are created and the insert run again before the failure is the caller's.
+_PARTITION_ROUNDS = 3
 
 Result = TypeVar("Result")
 
@@ -106,25 +109,24 @@ def _is_missing_partition(error: psycopg.Error) -> bool:
     return error.sqlstate == _CHECK_VIOLATION and error.diag.constraint_name is None
 
 
-def insert_with_partition_retry(
-    conn: Connection, settings: ArchivumSettings, event_ats: Sequence[datetime], insert: Callable[[Connection], Result]
-) -> Result:
-    """Run *insert* in a transaction; if a month it writes to has no partition, create them and run it once more.
+def _budget_left(deadline: float, settings: ArchivumSettings) -> float:
+    """The seconds left until *deadline*; past it, the error a transaction over the budget raises.
 
-    *event_ats* are the times of the rows *insert* writes. The failed insert has rolled back, so each distinct
-    month is made by `ulduar.ensure_partitions` (the step's own function; the schema is never changed from
-    Python) in a transaction of its own, then *insert* runs again. *insert* must be safe to run twice: it
-    carries the records' own ids, so a retry cannot duplicate them.
+    A driver error, so the caller's `_db.translated` words it and makes it `ArchivumUnavailable`.
     """
-    try:
-        with _db.transaction(conn, settings) as tx:
-            return insert(tx)
-    except psycopg.Error as e:
-        if not _is_missing_partition(e):
-            raise
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise psycopg.errors.TransactionTimeout(f"the call budget of {settings.call_budget_s} s is used up")
+    return left
+
+
+def _create_partitions(
+    conn: Connection, settings: ArchivumSettings, event_ats: Sequence[datetime], budget_left_s: float
+) -> None:
+    """Create the missing partitions of every month of *event_ats*, in one transaction."""
     months = {(moment.year, moment.month): moment for moment in (at.astimezone(UTC) for at in event_ats)}
     made: dict[tuple[int, int], int] = {}
-    with _db.transaction(conn, settings) as tx:
+    with _db.transaction(conn, settings, budget_left_s=budget_left_s) as tx:
         for key, moment in months.items():
             row = tx.execute(sql.SQL("SELECT {}(%s, 0)").format(qualified("ensure_partitions")), (moment,)).fetchone()
             assert row is not None
@@ -132,5 +134,26 @@ def insert_with_partition_retry(
     for (year, month), partitions in made.items():
         if partitions > 0:
             logger.info("created %d time partition(s) for %04d-%02d", partitions, year, month)
-    with _db.transaction(conn, settings) as tx:
-        return insert(tx)
+
+
+def insert_with_partition_retry(
+    conn: Connection, settings: ArchivumSettings, event_ats: Sequence[datetime], insert: Callable[[Connection], Result]
+) -> Result:
+    """Run *insert* in a transaction; while a month it writes to has no partition, create them and run it again.
+
+    A retention run may drop a new, still empty partition before the insert reaches it, so up to
+    `_PARTITION_ROUNDS` rounds of creating and inserting follow the first attempt. All of them share one
+    `call_budget_s`. *insert* must be safe to run again (the same ids, or idempotent): a failed transaction
+    keeps nothing.
+    """
+    deadline = time.monotonic() + settings.call_budget_s
+    rounds = 0
+    while True:
+        try:
+            with _db.transaction(conn, settings, budget_left_s=_budget_left(deadline, settings)) as tx:
+                return insert(tx)
+        except psycopg.Error as e:
+            if rounds == _PARTITION_ROUNDS or not _is_missing_partition(e):
+                raise
+        rounds += 1
+        _create_partitions(conn, settings, event_ats, _budget_left(deadline, settings))

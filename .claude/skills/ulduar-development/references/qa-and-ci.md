@@ -26,7 +26,7 @@ Claude Code sessions add guards from `.claude/settings.json` (not git hooks — 
 
 | Guard | When | Does |
 |---|---|---|
-| `.claude/hooks/session-start.sh` | session start, cloud sessions only (`ULDUAR_SKIP_DEV_SETUP=1` skips it) | Installs the `dev` extra and the git hooks (skipped while the files that decide the install are unchanged), starts the Docker daemon and the test services, exports their `ULDUAR_TEST_*` settings |
+| `.claude/hooks/session-start.sh` | session start, cloud sessions only (`ULDUAR_SKIP_DEV_SETUP=1` skips it) | Installs `requirements/dev.lock`, the project without its dependencies and the git hooks (the install is skipped while the hook, `pyproject.toml` and the lock are unchanged), starts the Docker daemon and the test services, exports their `ULDUAR_TEST_*` settings |
 | `.claude/hooks/post_edit_check.py` | after every `.py` edit | `ruff check` on the file + `dev_tools/check_conventions.py`; a failure is fed back to the model |
 | `permissions.ask` | before an edit to the guidance machinery and CI: `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/`, `.claude/hooks/`, `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml` | Forces a confirmation prompt — the mechanical half of the CLAUDE.md "Ask first" list |
 | `permissions.deny` | a `Read` of `.env*`, `*.pem`, `*.pfx`, `*.p12`, `*.key`, `.pgpass`, `pg_service.conf`, `.netrc` in the repository, and of the home directory's `.pgpass`, `.netrc`, `.aws/credentials` and `.ssh/`; the `Explore` agent | Keeps credential and connection files out of the session context; `Explore` bypasses `reader` |
@@ -36,7 +36,8 @@ Claude Code sessions add guards from `.claude/settings.json` (not git hooks — 
 ## verify
 
 Run before committing (every workflow's Verification section points here): `python dev_tools/verify.py`.
-It needs the dev install (`pip install -e ".[dev]"`) and the local test services running. It never stops
+It needs the dev install (`pip install --require-hashes -r requirements/dev.lock`, then
+`pip install --no-deps --no-build-isolation -e .`) and the local test services running. It never stops
 at the first failure and prints one pass/fail table; `--base <ref>` changes the docs-sync base (default
 `origin/main`).
 
@@ -84,13 +85,16 @@ request, never on `main`. Header comments in each file are the detailed contract
 
 | File | Trigger | Runs |
 |---|---|---|
-| `ci-pre-commit.yml` | PR, push to `main` | `pre-commit run --all-files` (dev extra installed; skips the commit-msg `docs-sync` and pre-push `pytest-fast` hooks and the staged-only `gitleaks` hook); then the pinned, sha256-verified gitleaks scan of the PR's commits and the tree (`references/checkers.md#checker-secret-scan`) |
+| `ci-pre-commit.yml` | PR, push to `main` | `pre-commit run --all-files` (dev tools installed from the hashed lock; skips the commit-msg `docs-sync` and pre-push `pytest-fast` hooks and the staged-only `gitleaks` hook); then the pinned, sha256-verified gitleaks scan of the PR's commits and the tree (`references/checkers.md#checker-secret-scan`) |
 | `ci-docs-sync.yml` | PR | `check_docs_sync.py --base origin/<PR base> --actor <PR author>` (full history for the per-commit `[skip-docs]` attribution; the actor drives the Dependabot exemption) |
-| `ci-tests.yml` | PR, push to `main` | `pytest -q` with branch coverage against the local test services, started by `python dev_tools/services.py start` with their settings from `services.py env`, the services required, on a matrix of Python 3.11 to 3.15 (coverage artifact per version); the 90 % floor on `ulduar/` (`coverage report --include='ulduar/*' --fail-under=90`) is enforced on the 3.11 leg only; gating `mypy`; gating `actionlint` (version pinned in `pyproject.toml`); gating `package` ("Build and import the wheel": builds the wheel, installs it in a fresh venv outside the checkout and checks the import, `py.typed`, the SQL steps and the `License-Expression` metadata); `CI gate` (`needs` all four, `if: always()`, passes only when every need succeeded) stands for the whole workflow in branch protection |
+| `ci-tests.yml` | PR, push to `main` | `pytest -q` with branch coverage against the local test services, started by `python dev_tools/services.py start` with their settings from `services.py env`, the services required, on a matrix of Python 3.11 to 3.15 (coverage artifact per version); the 90 % floor on `ulduar/` (`coverage report --include='ulduar/*' --fail-under=90`) is enforced on the 3.11 leg only; gating `lowest` (the tests again on Python 3.11 with `requirements/lowest.lock` over the dev lock, no coverage); gating `mypy`; gating `actionlint` (version pinned in `pyproject.toml`); gating `package` ("Build and import the wheel": builds the wheel, installs it with its `s3` extra, unlocked, in a fresh venv outside the checkout and checks the imports, `py.typed`, the SQL steps and the `License-Expression` metadata); `CI gate` (`needs` all five, `if: always()`, passes only when every need succeeded) stands for the whole workflow in branch protection |
 | `ci-scan.yml` | weekly (Monday 05:17 UTC), manual | `pip-audit` (pinned exactly in the `dev` extra, installed from the hashed lock) over `requirements/dev.lock`; CodeQL for Python (`github/codeql-action` pinned by SHA; the one job with `security-events: write` and `actions: read`). Not in the `CI gate`, not a required check |
 
-Jobs that install the dev tools (`ci-tests.yml`, `ci-pre-commit.yml`) run
-`pip install --require-hashes -r requirements/dev.lock`, then `pip install --no-deps -e .`.
+Jobs that need the project and its dev tools (`pytest`, `lowest` and `mypy` in `ci-tests.yml`,
+`ci-pre-commit.yml`) run `pip install --require-hashes -r requirements/dev.lock`, then
+`pip install --no-deps --no-build-isolation -e .`; `lowest` installs `requirements/lowest.lock` between the two.
+`ci-scan.yml` and the `actionlint` job install the dev lock only. `package` installs the wheel unlocked: what a
+consumer gets.
 
 **Required checks.** Branch protection on `main` requires three checks, one per workflow: `CI gate`,
 `Run pre-commit hooks` and `Docs in sync with code`. `CI gate` covers only the jobs of `ci-tests.yml`; a
@@ -115,16 +119,31 @@ arrive in the same PR as their first import. The `dev` extra carries the tooling
 pre-commit, actionlint) and the test suite's clients (a PostgreSQL driver and an S3 client); they are not
 a runtime choice, which each component's phase makes at its sign-off. Pin minimally; pin exactly only where
 a new release must arrive as a reviewed bump (actionlint, the gitleaks version in the workflow, pip-audit in
-the `dev` extra; the test-service images are pinned by digest in `dev_tools/services.py`).
+the `dev` extra; the test-service images are pinned by digest in `dev_tools/services.py`). A runtime
+dependency's `>=` bound is a supported version: CI's `lowest` job tests it.
 
-**The dev lock.** `requirements/dev.lock` is the hashed, fully pinned resolution of the `dev` extra; CI installs
-it with `--require-hashes`, and the weekly `pip-audit` reads it. It is compiled once, on the oldest supported
-Python, and installs on every supported one. Regenerate it after any change to the `dev` extra (pip-tools is
-in the extra), commit it with the change, and keep the command exactly:
+**The dev lock.** `requirements/dev.lock` is the hashed, fully pinned resolution of the `dev` extra (and the
+base dependencies); CI and the developer set-ups install it with `--require-hashes`, and the weekly `pip-audit`
+reads it. It is compiled once, on the oldest supported Python, and installs on every supported one. Regenerate
+it after any change to the `dev` extra or the base dependencies (pip-tools is in the extra), commit it with the
+change, and keep the command exactly:
 
 ```
 pip-compile --extra dev --generate-hashes --allow-unsafe --strip-extras -o requirements/dev.lock pyproject.toml
 ```
 
 Dependabot does not maintain it (the lock is compiled from `pyproject.toml`, not a `requirements.in`): a bump
-of a pin there is followed by a regeneration in the same PR.
+of a pin there is followed by a regeneration in the same PR. Its pip entry excludes `requirements/lowest.*`:
+floors are not bumped.
+
+**The lowest lock.** `requirements/lowest.lock` is the hashed resolution of `requirements/lowest.in`: each
+runtime dependency and extra at its lowest supported version. After a floor changes, set it in `lowest.in` and
+regenerate, on the oldest supported Python:
+
+```
+pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements/lowest.lock requirements/lowest.in
+```
+
+`tests/test_dev_lock.py` fails when `dev.lock` misses or no longer satisfies a declared requirement or marks
+another set of direct ones, when `lowest.in` or `lowest.lock` does not pin a runtime floor, and when a lock pins
+`psycopg-binary` apart from `psycopg`. It resolves nothing, so it does not check the other transitive pins.

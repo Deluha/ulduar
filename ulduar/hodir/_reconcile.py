@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from ulduar import _ids
+from ulduar import _db, _ids
 from ulduar.errors import ArchivumUnavailable, IntegrityError
 from ulduar.freya import Catalog, Connection
 from ulduar.hodir import _archivum, _layout
@@ -57,7 +57,7 @@ def scan(catalog: Catalog, store: WritingStore, grace_hours: int, scope: str) ->
 
     def read(tx: Connection) -> tuple[datetime, dict[bytes, int]]:
         _archivum.check_scope(tx, project, scope)
-        return _archivum.database_now(tx), dict(_archivum.live_addresses(tx, project.project_id, scope))
+        return _db.database_now(tx), dict(_archivum.live_addresses(tx, project.project_id, scope))
 
     now, live = catalog.transaction(f"Reading the objects of scope {scope} that are registered", read)
     objects = tuple(
@@ -68,8 +68,10 @@ def scan(catalog: Catalog, store: WritingStore, grace_hours: int, scope: str) ->
     return Scan(scope, now - timedelta(hours=grace_hours), live, objects, unfinished)
 
 
-def _still_missing(catalog: Catalog, store: WritingStore, scope: str, checksum: bytes) -> bool | None:
-    """True when the address, listed as live before the store was, is still live and the store has no object for it.
+def still_missing(catalog: Catalog, store: WritingStore, scope: str, checksum: bytes) -> bool | None:
+    """True when the address, listed as live earlier, is still live and the store has no object for it.
+
+    Shared by the reconciliation and the verification.
 
     Asked under the address lock, so a deletion whose transaction is running has committed (the address is no longer
     live) or not begun (the object is there) by the time it answers: a deletion in progress is never a finding. A
@@ -91,9 +93,7 @@ def _still_missing(catalog: Catalog, store: WritingStore, scope: str, checksum: 
     try:
         return catalog.transaction(f"Re-reading whether object {_layout.short_checksum(checksum)} is missing", work)
     except ArchivumUnavailable as e:  # a lock or statement timeout rolled the transaction back: the session goes on
-        logger.warning(
-            "reconciliation of scope %s: object %s was not checked: %s", scope, _layout.short_checksum(checksum), e
-        )
+        logger.warning("scope %s: object %s was not checked: %s", scope, _layout.short_checksum(checksum), e)
         return None
 
 
@@ -134,7 +134,7 @@ def reconcile(catalog: Catalog, store: WritingStore, grace_hours: int, scope: st
     for checksum, size in found.live.items():
         if checksum in listed:
             continue
-        missing = _still_missing(catalog, store, scope, checksum)
+        missing = still_missing(catalog, store, scope, checksum)
         if missing is None:
             busy += 1
         elif missing:

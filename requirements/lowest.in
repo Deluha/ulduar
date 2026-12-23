@@ -1,0 +1,5 @@
+# The lowest supported version of each runtime dependency and extra, installed over dev.lock by CI's `lowest` job.
+# Compile from the repo root, on Python 3.11:
+# pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements/lowest.lock requirements/lowest.in
+psycopg[binary]==3.2.4
+boto3==1.36.0

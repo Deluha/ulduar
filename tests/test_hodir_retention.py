@@ -40,11 +40,13 @@ from tests.conftest import (
     failure,
     ms_ago,
     onboarded,
+    record_rule_over_the_limit,
     recorder_of,
     s3_archive_settings,
     wait_until_blocked,
 )
 from ulduar import _ids
+from ulduar._schema import KEEP_DAYS_MAX
 from ulduar.config import ArchiveSettings, Config
 from ulduar.errors import (
     ArchiveFormatError,
@@ -543,6 +545,7 @@ def test_the_latest_rule_of_a_class_is_the_one_read_back(archivum: Archivum, tmp
         (("alpha", "short", -3), "keep_days -3"),
         (("alpha", "short", True), "keep_days True"),
         (("alpha", "short", 1.5), "keep_days 1.5"),
+        (("alpha", "short", KEEP_DAYS_MAX + 1), "over the limit of 36500 days"),
     ],
 )
 def test_a_bad_argument_is_refused_before_any_sql(
@@ -636,6 +639,8 @@ def test_apply_needs_the_archive_section(archivum: Archivum, tmp_path: Path) -> 
 
 
 def test_a_bad_or_unknown_scope_is_refused_and_there_is_no_now_to_give(config: Config) -> None:
+    with open_archive(config):
+        pass
     with pytest.raises(TypeError, match="now"):
         apply_retention(config, now=datetime(2026, 1, 1))  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="scope"):
@@ -677,16 +682,68 @@ def test_a_dry_run_opens_the_writing_store_only_and_a_real_run_needs_the_deleter
     assert [d.checksum for d in apply_retention(config).due] == [due.checksum]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_run_against_a_store_without_a_marker_is_refused_and_records_nothing(
+    config: Config, archivum: Archivum, tmp_path: Path, dry_run: bool
+) -> None:
+    due = put(archivum, config, tmp_path, b"due", days=OLD)
+    declare(config, "short", 30)
+    assert config.archive is not None
+    wrong = replace(config, archive=replace(config.archive, prefix="elsewhere"))
+    with pytest.raises(ArchiveFormatError, match="holds no format marker"):
+        apply_retention(wrong, dry_run=dry_run)
+    assert deletion_rows(archivum) == []
+    assert list(store_of(wrong).list("")) == []
+    assert store_of(config).head(object_key_of(due)) is not None
+
+
 def test_a_config_without_a_deleter_is_refused_by_a_real_run(
     archive_settings_s3: ArchiveSettings, archivum: Archivum, tmp_path: Path
 ) -> None:
     config = archive_config(archivum, tmp_path, replace(archive_settings_s3, deleter=None))
+    with open_archive(config):
+        pass
     with pytest.raises(ConfigurationError, match="archive.deleter"):
         apply_retention(config, dry_run=False)
     assert apply_retention(config).due == ()
 
 
 # --- apply_retention: a real run ---
+
+
+def store_huge_rule_over_the_limit(archivum: Archivum) -> None:
+    """A rule of class `huge` that keeps 2,000,000,000 days, as recorded before step 4, declared now."""
+    rule_id = _ids.uuid7()
+    record_rule_over_the_limit(
+        archivum,
+        "archive_retention_rule",
+        "INSERT INTO ulduar.archive_retention_rule (project_id, rule_id, event_at, retention_class, keep_days,"
+        " keep_newest, shortening_confirmed) SELECT project_id, %s, %s, 'huge', 2000000000, 1, true"
+        " FROM ulduar.project",
+        (rule_id, _ids.uuid7_time(rule_id)),
+    )
+
+
+def test_the_limit_declared_over_a_rule_stored_over_it_is_no_shortening(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path)
+    store_huge_rule_over_the_limit(archivum)
+    with pytest.raises(UlduarError, match="confirm_shortening=True"):
+        declare_retention(config, "alpha", "huge", KEEP_DAYS_MAX - 1)
+    declared = declare_retention(config, "alpha", "huge", KEEP_DAYS_MAX)
+    assert (declared.keep_days, declared.shortening_confirmed) == (KEEP_DAYS_MAX, False)
+
+
+def test_a_stored_rule_over_the_limit_keeps_its_class_and_stops_no_other(
+    config: Config, archivum: Archivum, tmp_path: Path
+) -> None:
+    due = put(archivum, config, tmp_path, b"due", days=OLD)
+    kept = put(archivum, config, tmp_path, b"kept", days=OLD, retention_class="huge")
+    declare(config, "short", 30)
+    assert declare(config, "longest", KEEP_DAYS_MAX).keep_days == 36_500
+    store_huge_rule_over_the_limit(archivum)
+    run = apply_retention(config, dry_run=False)
+    assert [(d.checksum, o.stage) for d, o in zip(run.due, run.outcomes, strict=True)] == [(due.checksum, "confirmed")]
+    assert store_of(config).head(object_key_of(kept)) is not None
 
 
 def test_a_real_run_deletes_the_due_objects_and_their_manifests_and_records_each_deletion(
@@ -1549,3 +1606,28 @@ def test_a_record_that_cannot_be_written_after_the_commit_is_only_logged(
     assert any("was not written to the archive" in r.getMessage() for r in caplog.records)
     assert store_of(config).head(object_key_of(due)) is None
     assert count(archivum, "SELECT count(*) FROM ulduar.archive_deletion") == 2
+
+
+def test_a_key_that_holds_no_object_leaves_the_intent_open_and_the_run_goes_on(
+    archive_settings_dir: ArchiveSettings, archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = archive_config(archivum, tmp_path, archive_settings_dir)
+    first, second = sorted_by_checksum(*(put(archivum, config, tmp_path, name, days=OLD) for name in (b"one", b"two")))
+    declare(config, "short", 30)
+    assert archive_settings_dir.path is not None
+    path = archive_settings_dir.path / archive_settings_dir.prefix / object_key_of(first)
+
+    def put_a_directory_there() -> None:
+        path.parent.chmod(0o755)
+        path.unlink()
+        path.mkdir()
+
+    hook_store(monkeypatch, on_first_record=put_a_directory_there)
+    run = apply_retention(config, dry_run=False)
+    assert [(o.checksum, o.stage) for o in run.outcomes] == [(first.checksum, "open"), (second.checksum, "confirmed")]
+    assert run.outcomes[0].detail is not None and "regular file" in run.outcomes[0].detail
+    assert stages(archivum) == ["intent", "intent", "confirmed"]
+    monkeypatch.setattr(store_module, "open_store", open_store)
+    path.rmdir()
+    [resumed] = apply_retention(config, dry_run=False).outcomes
+    assert (resumed.stage, resumed.deletion_id) == ("confirmed", run.outcomes[0].deletion_id)

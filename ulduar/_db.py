@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -129,13 +130,15 @@ def open_connection(variable: str, settings: ArchivumSettings) -> psycopg.Connec
 
 @contextmanager
 def transaction(
-    conn: psycopg.Connection[TupleRow], settings: ArchivumSettings
+    conn: psycopg.Connection[TupleRow], settings: ArchivumSettings, *, budget_left_s: float | None = None
 ) -> Iterator[psycopg.Connection[TupleRow]]:
     """One transaction with the statement, lock and total-budget limits set for it alone.
 
     Only transaction-scoped settings, so the limits survive no pooler and leak into no other session. The
     connection must be idle on entry, or psycopg would open a savepoint instead of a transaction.
+    *budget_left_s* is what is left of the total budget, for a call that runs more than one transaction.
     """
+    budget_s = settings.call_budget_s if budget_left_s is None else budget_left_s
     with conn.transaction():
         conn.execute(
             "SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true),"
@@ -143,7 +146,7 @@ def transaction(
             (
                 str(settings.statement_timeout_s * 1000),
                 str(settings.lock_timeout_s * 1000),
-                str(settings.call_budget_s * 1000),
+                str(max(1, int(budget_s * 1000))),  # never 0, which would switch the limit off
             ),
         )
         yield conn
@@ -165,6 +168,14 @@ def translated_transaction(
     """`transaction` with `translated`: a driver error is raised as the package's exception, worded `<what> failed`."""
     with translated(what), transaction(conn, settings) as tx:
         yield tx
+
+
+def database_now(tx: psycopg.Connection[TupleRow]) -> datetime:
+    """The database's clock, as of the start of the transaction: the time every age and grace period is measured by."""
+    row = tx.execute("SELECT now()").fetchone()
+    assert row is not None
+    now: datetime = row[0]
+    return now
 
 
 def translate(error: psycopg.Error, what: str) -> UlduarError:

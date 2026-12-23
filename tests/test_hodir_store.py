@@ -7,6 +7,7 @@ handling) has its own tests. No mock: the store under test is built by `open_sto
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import logging
@@ -15,6 +16,8 @@ import os
 import secrets
 import stat
 import sys
+import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -30,9 +33,9 @@ from dev_tools.services import (
     S3_WRITER_SECRET_KEY_VARIABLE,
 )
 from tests.conftest import S3Settings
-from ulduar.config import ArchiveSettings
+from ulduar.config import ArchiveSettings, CredentialSettings
 from ulduar.errors import ArchiveUnavailable, ConfigurationError, IntegrityError
-from ulduar.hodir import _store
+from ulduar.hodir import _s3, _store
 from ulduar.hodir._s3 import is_immediate
 from ulduar.hodir._store import (
     CHUNK_SIZE,
@@ -572,6 +575,30 @@ def test_an_operating_system_error_is_an_archive_error(archive_settings_dir: Arc
     assert store.head("a/one") is None  # for a lookup the key is simply absent
 
 
+def test_an_entry_removed_while_a_listing_runs_is_skipped(
+    archive_settings_dir: ArchiveSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = open_store(archive_settings_dir)
+    for key in ("a/kept", "a/gone", "a/sub/inner"):
+        store.put_bytes_new(key, b"x")
+    assert archive_settings_dir.path is not None
+    directory = archive_settings_dir.path / archive_settings_dir.prefix / "a"
+    scandir = os.scandir
+
+    def removing_after_the_scan(descriptor: int) -> Any:
+        with scandir(descriptor) as entries:
+            found = list(entries)
+        if any(entry.name == "gone" for entry in found):
+            (directory / "gone").unlink()
+            (directory / "sub" / "inner").unlink()
+            (directory / "sub").rmdir()
+        return contextlib.nullcontext(found)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", removing_after_the_scan)
+        assert [stored.key for stored in store.list("a")] == ["a/kept"]
+
+
 # --- keys, before any I/O ---
 
 
@@ -648,6 +675,48 @@ def test_an_endpoint_that_is_not_a_url_is_refused_without_echoing_it(
     with pytest.raises(ConfigurationError, match="http or https URL") as caught:
         open_store(s3_settings_for("ARCHIVE_ENDPOINT"))
     assert endpoint not in str(caught.value)
+
+
+def offline_store(monkeypatch: pytest.MonkeyPatch, endpoint_variable: str | None = None) -> Any:
+    """An s3 store with made-up credentials of its own, so that building it asks no other machine for any."""
+    monkeypatch.setenv("ARCHIVE_KEY_ID", "made-up-id")
+    monkeypatch.setenv("ARCHIVE_KEY", "made-up-key")
+    writer = CredentialSettings("ARCHIVE_KEY_ID", "ARCHIVE_KEY")
+    return open_store(s3_settings_for(endpoint_variable, region="eu-central-1", writer=writer))
+
+
+def test_without_an_endpoint_variable_no_configured_endpoint_url_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"):
+        monkeypatch.setenv(variable, "http://elsewhere.invalid:9000")
+    assert offline_store(monkeypatch)._client.meta.endpoint_url == "https://s3.eu-central-1.amazonaws.com"
+
+
+def test_a_call_is_attempted_three_times_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert offline_store(monkeypatch)._client.meta.config.retries == {"mode": "standard", "total_max_attempts": 3}
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "message"),
+    [
+        ("https://user:SECRET@s3.example.com", "must not carry credentials"),
+        ("http://user:SECRET@localhost:9", "must not carry credentials"),
+        ("http://user:SECRET/x@localhost:9", "must not carry credentials"),
+        ("https://user:SECRET@s3.example.com:port", "must not carry credentials"),
+        ("https://user:SECRET@[::1", "must not carry credentials"),
+        ("http://user:SECRET", "not a valid URL"),  # the `@host` forgotten: the password is read as the port
+        ("http://localhost:99999/?token=SECRET", "not a valid URL"),
+        ("https://[::1/?token=SECRET", "not a valid URL"),
+        ("https://bad_host.example.com/?token=SECRET", "not a valid URL"),
+    ],
+)
+def test_an_endpoint_with_credentials_or_malformed_is_refused_without_showing_them(
+    endpoint: str, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = secrets.token_hex(12)
+    monkeypatch.setenv("ARCHIVE_ENDPOINT", endpoint.replace("SECRET", secret))
+    with pytest.raises(ConfigurationError, match=message) as caught:
+        offline_store(monkeypatch, "ARCHIVE_ENDPOINT")
+    assert secret not in "".join(traceback.format_exception(caught.value))
 
 
 def test_the_client_ignores_environment_proxies_and_uses_a_named_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -736,3 +805,78 @@ def test_the_credentials_are_never_in_the_settings_only_their_names(archive_sett
     text = repr(archive_settings_s3)
     assert S3_WRITER_SECRET_KEY_VARIABLE in text and S3_DELETER_SECRET_KEY_VARIABLE in text
     assert os.environ[S3_WRITER_SECRET_KEY_VARIABLE] not in text
+
+
+# --- a proxy URL that carries a password ---
+
+PROXY_PASSWORD = "canary-proxy-password"
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        pytest.param(f"socks9://user:{PROXY_PASSWORD}@127.0.0.1:1", id="unknown scheme"),
+        pytest.param(f"http:/user:{PROXY_PASSWORD}@127.0.0.1:1", id="one slash"),
+        pytest.param(f"https:user:{PROXY_PASSWORD}@127.0.0.1:1", id="no slash"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}/x@127.0.0.1:1", id="slash in the password"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}?x@127.0.0.1:1", id="question mark in the password"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}#x@127.0.0.1:1", id="hash in the password"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}\\x@127.0.0.1:1", id="backslash in the password"),
+        pytest.param(f"user:{PROXY_PASSWORD}", id="no host"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}\tx@127.0.0.1:1", id="tab in the password"),
+        pytest.param(f"http://user:{PROXY_PASSWORD}\rx@127.0.0.1:1", id="carriage return in the password"),
+    ],
+)
+def test_a_proxy_url_the_client_cannot_read_is_refused_and_its_password_is_never_shown(
+    archive_settings_s3: ArchiveSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    proxy: str,
+) -> None:
+    monkeypatch.setenv("ULDUAR_TEST_ARCHIVE_PROXY", proxy)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises((ConfigurationError, ArchiveUnavailable)) as caught:
+        open_store(replace(archive_settings_s3, proxy_env="ULDUAR_TEST_ARCHIVE_PROXY")).head("alpha/x")
+    assert PROXY_PASSWORD not in caplog.text + "".join(traceback.format_exception(caught.value))
+    assert isinstance(caught.value, ConfigurationError) and "proxy" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "http://127.0.0.1:3128",
+        "https://proxy.invalid",
+        "127.0.0.1:3128",
+        "//proxy.invalid:3128",
+        "http://user:plain@proxy.invalid:3128",
+        "user:plain@proxy.invalid:3128",
+        "http://us%2Fer:p%3Fa%23ss@[::1]:3128",
+        "http://user:p@ss:word@proxy.invalid:3128/",
+        "http://proxy.invalid:3128\n",  # as a variable filled from a file may end
+        "my_proxy:3128",
+        "http://my_proxy.invalid",
+    ],
+)
+def test_a_valid_proxy_url_is_accepted_as_it_is(proxy: str) -> None:
+    assert _s3.check_proxy(proxy) == proxy
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "socks5://proxy.invalid:1080",
+        "socks5h://127.0.0.1",
+        "ftp://proxy.invalid:3128",
+        "HTTP://proxy.invalid:3128",  # the client reads its own two schemes in lower case only
+    ],
+)
+def test_a_proxy_url_of_another_scheme_is_refused(proxy: str) -> None:
+    with pytest.raises(ConfigurationError, match="proxy"):
+        _s3.check_proxy(proxy)
+
+
+@pytest.mark.parametrize("check", [_s3.check_endpoint, _s3.check_proxy], ids=["endpoint", "proxy"])
+def test_a_url_that_cannot_be_read_leaves_no_error_that_quotes_it(check: Callable[[str], str]) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        check(f"https://user:{PROXY_PASSWORD}")  # the URL parser's error quotes what stands where the port should
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
