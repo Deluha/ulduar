@@ -5,8 +5,8 @@
 The importable package. It is generic: nothing here names a consumer or assumes a consumer's schema,
 folders or jobs (hard rule 1). Phase 1 adds the configuration file, the connection to the Archivum, the
 public exceptions, the record identifiers and the first component, Freya (`freya/README.md`). Phase 2 adds the
-`[archive]` configuration section and Hodir, the cold archive (`hodir/README.md`), whose first public calls store a
-file or a stream.
+`[archive]` configuration section and Hodir, the cold archive (`hodir/README.md`), which
+stores, reads, verifies, reconciles and rebuilds, and deletes by retention, cleanup or purge.
 
 ## Files & entry points
 
@@ -26,7 +26,7 @@ file or a stream.
 - `load_config` reads one TOML file (default `ulduar.toml`) with `tomllib`. Top-level keys: `version` (the
   integer 1), `[project]` (`name`, optional `scope`, both matching `NAME_PATTERN`) and `[archivum]`
   (`dsn_env`, optional `ledger_dsn_env`, and the timeouts below). An unknown key at any level, a wrong
-  type, an out-of-range timeout, a missing or unreadable file or a TOML syntax error raises
+  type, an out-of-range timeout, a missing, unreadable or non-UTF-8 file or a TOML syntax error raises
   `ConfigurationError` naming the dotted key or the path. The optional `[archive]` table (below) configures
   Hodir; a file without it stays valid.
 - Credentials never appear in the file: `dsn_env` and `ledger_dsn_env` name environment variables that hold
@@ -82,8 +82,9 @@ file or a stream.
   its flag, ledger lock); `UnknownRecordError`; `LineageCycleError`; `IsolationError` (refused by row-level security
   or privileges); `ArchiveUnavailable` (the archive store is unreachable, timed out or refused the credential);
   `IntegrityError` (an archived object does not match its checksum or size, or is missing or unreadable);
-  `ArchiveFormatError` (the store's format marker is foreign or of an unknown version, or a manifest or a maintenance
-  record is not format 1 or cannot be read; raised by `open_archive`, `clean_incomplete` and `rebuild`). A message names the object (project, variable, step, host) and
+  `ArchiveFormatError` (the store's format marker is foreign, of an unknown version or missing where the store must
+  already be an archive, or a manifest or a maintenance record is not format 1 or cannot be read; raised by
+  `open_archive`, `apply_retention`, `clean_incomplete`, `purge` and `rebuild`). A message names the object (project, variable, step, host) and
   never a connection string, a password or a credential's value.
 - One runtime dependency: `psycopg>=3.2,<4` (needs a system libpq 16 or newer; the extra
   `project-ulduar[binary]` brings a bundled one). Adding another is an ask-first decision. One optional

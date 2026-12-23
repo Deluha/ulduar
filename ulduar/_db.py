@@ -129,13 +129,15 @@ def open_connection(variable: str, settings: ArchivumSettings) -> psycopg.Connec
 
 @contextmanager
 def transaction(
-    conn: psycopg.Connection[TupleRow], settings: ArchivumSettings
+    conn: psycopg.Connection[TupleRow], settings: ArchivumSettings, *, budget_left_s: float | None = None
 ) -> Iterator[psycopg.Connection[TupleRow]]:
     """One transaction with the statement, lock and total-budget limits set for it alone.
 
     Only transaction-scoped settings, so the limits survive no pooler and leak into no other session. The
     connection must be idle on entry, or psycopg would open a savepoint instead of a transaction.
+    *budget_left_s* is what is left of the total budget, for a call that runs more than one transaction.
     """
+    budget_s = settings.call_budget_s if budget_left_s is None else budget_left_s
     with conn.transaction():
         conn.execute(
             "SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true),"
@@ -143,7 +145,7 @@ def transaction(
             (
                 str(settings.statement_timeout_s * 1000),
                 str(settings.lock_timeout_s * 1000),
-                str(settings.call_budget_s * 1000),
+                str(max(1, int(budget_s * 1000))),  # never 0, which would switch the limit off
             ),
         )
         yield conn

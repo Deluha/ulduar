@@ -24,7 +24,17 @@ from tests.conftest import (
 from ulduar import _db, _ids
 from ulduar.config import Config
 from ulduar.errors import ArchivumUnavailable, LineageCycleError, UlduarError, UnknownRecordError
-from ulduar.freya import Artifact, Catalog, Dataset, LineageEdge, LineageNode, NodeRef, open_catalog
+from ulduar.freya import (
+    Artifact,
+    Catalog,
+    Dataset,
+    LineageEdge,
+    LineageNode,
+    NodeRef,
+    apply_history_retention,
+    declare_history_retention,
+    open_catalog,
+)
 
 
 def artifact(catalog: Catalog, label: str) -> Artifact:
@@ -269,6 +279,26 @@ def test_record_ids_must_be_one_uuid7_per_parent(
         with pytest.raises(ValueError, match="distinct"):
             catalog.add_lineage(child, [first, second], record_ids=[same, same])
         assert catalog.ancestors(child) == []
+
+
+def test_edges_retried_after_a_node_aged_out_are_still_recorded(archivum: Archivum, tmp_path: Path) -> None:
+    config = onboarded(archivum, tmp_path)
+    edge_ids = [_ids.uuid7()]
+    with open_catalog(config) as catalog:
+        parent = catalog.register_artifact("log", CHECKSUM, 1, record_id=_ids.uuid7(ms_ago(200)))
+        child = artifact(catalog, "child")
+        edges = catalog.add_lineage(child, [parent], record_ids=edge_ids)
+    declare_history_retention(config, "alpha", "artifact", 30)
+    assert [r.rows for r in apply_history_retention(config, dry_run=False)] == [1]
+    with open_catalog(config) as catalog:
+        assert catalog.add_lineage(child, [parent], record_ids=edge_ids) == edges
+        with pytest.raises(UlduarError, match=f"Lineage edge {edge_ids[0]} is already recorded with different content"):
+            catalog.add_lineage(child, [parent], run_id=uuid.uuid4(), record_ids=edge_ids)
+        with pytest.raises(UnknownRecordError):  # a new edge to the node that is gone
+            catalog.add_lineage(child, [parent], record_ids=[_ids.uuid7()])
+        with pytest.raises(UnknownRecordError):  # and in one call with the recorded one
+            catalog.add_lineage(child, [parent, parent], record_ids=[*edge_ids, _ids.uuid7()])
+    assert count(archivum, "SELECT count(*) FROM ulduar.lineage_edge") == 1
 
 
 # --- the cycle guard under concurrency and isolation levels ---

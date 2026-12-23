@@ -148,15 +148,19 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   the session's time limits and returns its result; a driver error is raised as the package's exception, worded
   `<what> failed: ...`, and a package error or any other exception from `work` rolls the transaction back and passes
   through. With *event_ats*, the times of the partitioned rows `work` writes, a missing month is made and `work`
-  runs again, so it must then be safe to run twice.
+  runs again (at most three more times), so it must then be safe to run again.
 - A record id is a UUIDv7 made by the client; its time is the record's `event_at`. `register_artifact`'s
   `record_id` is the idempotency key: the same id with the same content returns the recorded artifact, with
-  other content raises `UlduarError`. A new id is made when none is given.
+  other content raises `UlduarError`. A new id is made when none is given. An origin redacted since the first
+  call matches whatever the retry gives (a `redaction` record says so; the value is not stored again).
 - An insert into a partitioned table whose month has no partition fails (`23514`, "no partition of relation");
   `insert_with_partition_retry` then calls `ulduar.ensure_partitions(event_at, 0)` in a transaction of its own
-  and runs the insert once more (the same id, so it cannot duplicate); a missing partition is told from any other
+  and runs the insert again (the same id, so it cannot duplicate); a missing partition is told from any other
   check violation by its SQLSTATE and by no constraint being named. Every distinct month of a call's rows is
-  made. Partitions are never created any other way (hard rule 7).
+  made. A retention run may drop the new, still empty partition before the insert reaches it, so creating and
+  inserting repeat while it is missing, at most three rounds. All these transactions share one `call_budget_s`;
+  when it is used up no further one starts (`ArchivumUnavailable`). Partitions are never created any other way
+  (hard rule 7).
 
 ### Lineage
 
@@ -170,7 +174,8 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   `register_artifact`'s `record_id`: each edge's `event_at` is the time of its id, the insert is
   `ON CONFLICT DO NOTHING`, an edge already recorded under its id with the same child, parent and run is
   returned as stored, and with other content the call raises `UlduarError("Lineage edge <id> is already
-  recorded with different content")` and records none.
+  recorded with different content")` and records none. Ids given are looked up before the insert, so a retry
+  succeeds after a node has aged out; a new edge to that node is still refused.
 - `ancestors(node, *, max_depth=None)` and `descendants(...)` are one recursive query each (bounded by
   `max_depth` when given), keeping each node once at its minimum depth; ordered by depth, kind and id; the
   node itself is not in the result; `max_depth` must be at least 1. A node the project does not hold, or that
@@ -200,7 +205,9 @@ ends with the transaction).
   names; one bare string is a `ValueError`; `ON CONFLICT DO NOTHING`), records the login role as a member and
   grants it `ulduar_recorder`. A login role belongs to one project: one already in another raises `UlduarError`
   naming role and project and keeps nothing; one that does not exist raises `UnknownRecordError`. Repeating it
-  changes nothing.
+  changes nothing. Project isolation does not bind a superuser, a role with `BYPASSRLS` or the owner of schema
+  `ulduar` (the ledger role): a login role that is one of these, or can become one through membership, directly or
+  not, raises `UlduarError` naming the role and the reason, before anything is written.
 - `declare_history_retention` appends a rule for a project and history (`artifact`, `lineage_edge`, `archive_check`,
   `archive_finding`); the rule
   recorded last wins; `keep_days=None` keeps for ever (also the state when no rule exists). Nothing is removed.
@@ -215,6 +222,9 @@ ends with the transaction).
   `ulduar.drop_empty_partitions` drops the monthly partitions that ended before the earliest cutoff and hold no
   row, in a transaction of its own. A project's rows are never touched by another project's rule. With no
   limited rule nothing happens (one `info` log line). A very large delete is bound by the statement timeout.
+  A pair that fails is logged (`error`) and the others are still applied; a lost connection ends the run. After
+  them a `UlduarError` of the first failure's class (`from` it) says how many pairs failed, which first, and what
+  was applied (project, history, rows); a failed partition drop is raised the same way, or named beside the pairs.
 - An edge ages out by its own `lineage_edge` rule, not with the artifact or dataset it names: ancestors and
   descendants may therefore name a node whose record has aged out.
 - `redact` changes one field of one record and appends a `redaction` record, in one transaction (maintenance
@@ -286,8 +296,8 @@ ends with the transaction).
   members of `ulduar.errors`.
 - Library log lines (loggers `ulduar.freya.*`, no handler of their own): `info` per applied step
   (`ledger`), per month in which a call made at least one partition (`_records`, with the count), per
-  onboarding, retention action and redaction (`history`); none carries a connection string, a password or a
-  recorded value.
+  onboarding, retention action and redaction (`history`), and `error` per retention pair that fails and for a
+  failed partition drop (`history`); none carries a connection string, a password or a recorded value.
 
 ## Extending
 

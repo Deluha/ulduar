@@ -33,6 +33,7 @@ from ulduar._schema import (
     HISTORIES,
     REDACTABLE_FIELDS,
     REDACTION_REASONS,
+    SCHEMA,
     Connection,
     RedactionHistory,
     RedactionReason,
@@ -74,6 +75,15 @@ _INSERT_MEMBER = sql.SQL("INSERT INTO {} (role_name, project_id) VALUES (%s, %s)
 _SELECT_MEMBER_PROJECT = sql.SQL(
     "SELECT p.name FROM {member} m JOIN {project} p USING (project_id) WHERE m.role_name = %s"
 ).format(member=_MEMBER, project=_PROJECT)
+# The roles a login role can become through membership, itself first, and whether row-level security binds each.
+# It exempts whoever holds the privileges of the owner of schema `ulduar` (`ulduar.is_ledger_role()`).
+_SELECT_REACHABLE_ROLES = (
+    "SELECT other.rolname, other.oid = r.oid, other.oid = n.nspowner, other.rolsuper, other.rolbypassrls"
+    " FROM pg_catalog.pg_roles r"
+    " JOIN pg_catalog.pg_roles other ON pg_catalog.pg_has_role(r.oid, other.oid, 'MEMBER')"
+    " JOIN pg_catalog.pg_namespace n ON n.nspname = %s"
+    " WHERE r.rolname = %s ORDER BY other.oid <> r.oid, other.rolname"
+)
 _INSERT_RULE = sql.SQL(
     "INSERT INTO {} (project_id, rule_id, event_at, history, keep_days) VALUES (%s, %s, %s, %s, %s)"
 ).format(_RULE)
@@ -208,6 +218,22 @@ def _maintenance(tx: Connection, mode: str) -> None:
     tx.execute("SELECT set_config(%s, %s, true)", (MAINTENANCE_SETTING, mode))
 
 
+def _check_recorder(tx: Connection, login_role: str) -> None:
+    """`UnknownRecordError` for no such role; `UlduarError` for one that project isolation would not bind."""
+    rows = tx.execute(_SELECT_REACHABLE_ROLES, (SCHEMA, login_role)).fetchall()
+    if not rows:
+        raise UnknownRecordError(f"Login role {login_role} does not exist")
+    for role, itself, owns_schema, superuser, bypasses in rows:
+        if owns_schema:
+            reason = f"is the owner of schema {SCHEMA} or a member of it (owner: {role})"
+        elif superuser or bypasses:
+            power = "is a superuser" if superuser else "has BYPASSRLS"
+            reason = power if itself else f"is a member of role {role}, which {power}"
+        else:
+            continue
+        raise UlduarError(f"Login role {login_role} cannot record: it {reason}")
+
+
 def onboard_project(
     config: Config, project: str, login_role: str, *, scopes: Sequence[str] = (DEFAULT_SCOPE,)
 ) -> Project:
@@ -215,7 +241,9 @@ def onboard_project(
 
     Creates the project (a new UUIDv7 id) and its scopes when absent, makes the role a member of the project
     and grants it the recording group. One login role belongs to one project: a role already in another
-    project raises `UlduarError`; a role that does not exist, `UnknownRecordError`.
+    project raises `UlduarError`; a role that does not exist, `UnknownRecordError`. Project isolation does not
+    bind a superuser, a role with BYPASSRLS or the owner of schema `ulduar`: a login role that is one of these,
+    or can become one through membership, raises `UlduarError` naming it, and nothing is written.
     """
     if isinstance(scopes, str):
         raise ValueError(f"The scopes {scopes!r} must be a sequence of scope names, not a single string")
@@ -225,8 +253,7 @@ def onboard_project(
     if not isinstance(login_role, str) or not login_role:
         raise ValueError(f"The login role {login_role!r} must be a non-empty string")
     with ledger_transaction(config, f"Onboarding project {project}", purpose="onboarding") as tx:
-        if tx.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s", (login_role,)).fetchone() is None:
-            raise UnknownRecordError(f"Login role {login_role} does not exist")
+        _check_recorder(tx, login_role)
         project_id = _ids.uuid7()
         row = tx.execute(_INSERT_PROJECT, (project_id, project)).fetchone()
         project_id = row[0] if row is not None else lookup_project_id(tx, project)
@@ -364,6 +391,66 @@ def _apply_rule(
     return RetentionResult(rule.project, rule.history, rule.rule_id, cutoff, removed, False)
 
 
+def _drop_emptied(conn: Connection, settings: ArchivumSettings, results: Sequence[RetentionResult]) -> None:
+    """Drop the empty monthly partitions that ended before the earliest cutoff of *results*."""
+    drop = sql.SQL("SELECT {}(%s)").format(qualified("drop_empty_partitions"))
+    with _db.translated_transaction(conn, settings, "Dropping the emptied partitions") as tx:
+        tx.execute(drop, (min(r.cutoff for r in results),))
+
+
+def _incomplete(error: UlduarError, summary: str, results: Sequence[RetentionResult]) -> UlduarError:
+    """An error of *error*'s class saying *summary* and what was applied, so committed results are not lost."""
+    applied = ", ".join(f"project {r.project} {r.history} {r.rows} row(s)" for r in results) or "nothing"
+    return type(error)(f"{summary}; applied: {applied}")
+
+
+def _apply_rules(
+    conn: Connection, settings: ArchivumSettings, rules: Sequence[_LimitedRule], now: datetime
+) -> list[RetentionResult]:
+    """Apply every rule, then drop the emptied partitions; a failure is raised only after the others had their turn.
+
+    A lost connection ends the run at once. The error raised has the class of the first failure.
+    """
+    results: list[RetentionResult] = []
+    failures: list[tuple[_LimitedRule, UlduarError]] = []
+    untried = 0
+    for position, rule in enumerate(rules):
+        try:
+            result = _apply_rule(conn, settings, rule, now)
+        except UlduarError as e:
+            logger.error("%s retention of project %s failed: %s", rule.history, rule.project, e)
+            failures.append((rule, e))
+            if conn.closed:
+                untried = len(rules) - position - 1
+                break
+        else:
+            if result is not None:
+                results.append(result)
+    drop_error: UlduarError | None = None
+    if results and not conn.closed:
+        try:
+            _drop_emptied(conn, settings, results)
+        except UlduarError as e:
+            logger.error("%s", e)
+            drop_error = e
+    if failures:
+        rule, error = failures[0]
+        summary = (
+            f"Retention failed for {len(failures)} of {len(rules)} histories, "
+            f"first {rule.history} of project {rule.project} — {error}"
+        )
+        if untried:
+            summary += f"; the connection was lost, {untried} not tried"
+        if drop_error is not None:
+            summary += f"; {drop_error}"
+        raise _incomplete(error, summary, results) from error
+    if drop_error is not None:
+        raise _incomplete(drop_error, str(drop_error), results) from drop_error
+    if not results:
+        logger.info("no retention rule keeps a history for a limited time — nothing to apply")
+    return results
+
+
 def apply_history_retention(
     config: Config, *, dry_run: bool = True, now: datetime | None = None
 ) -> list[RetentionResult]:
@@ -375,6 +462,10 @@ def apply_history_retention(
     keeps for ever, or longer, wins), deletes the rows and appends a `history_retention_action`; the results
     list what was applied. Afterwards the emptied monthly partitions that ended before the earliest cutoff
     are dropped. Without a rule, or with `keep_days` None, nothing happens.
+
+    A rule that fails does not stop the others (a lost connection does). After them a `UlduarError` of the first
+    failure's class is raised, saying how many histories failed and what was applied; a failed partition drop
+    is raised the same way.
     """
     now = datetime.now(UTC) if now is None else now
     if now.tzinfo is None:
@@ -386,14 +477,7 @@ def apply_history_retention(
             rules = _limited_rules(tx)
         if dry_run:
             return [_count_rule(conn, settings, rule, now) for rule in rules]
-        results = [result for rule in rules if (result := _apply_rule(conn, settings, rule, now)) is not None]
-        if not results:
-            logger.info("no retention rule keeps a history for a limited time — nothing to apply")
-            return []
-        drop = sql.SQL("SELECT {}(%s)").format(qualified("drop_empty_partitions"))
-        with _db.translated_transaction(conn, settings, "Dropping the emptied partitions") as tx:
-            tx.execute(drop, (min(r.cutoff for r in results),))
-    return results
+        return _apply_rules(conn, settings, rules, now)
 
 
 def _apply_redaction(tx: Connection, project_id: UUID, redaction: Redaction) -> bool:

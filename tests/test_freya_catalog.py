@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from tests.conftest import (
     wait_until_blocked,
 )
 from ulduar import _db, _ids, freya
+from ulduar.config import Config
 from ulduar.errors import (
     ArchivumUnavailable,
     IsolationError,
@@ -34,7 +36,17 @@ from ulduar.errors import (
     UlduarError,
     UnknownRecordError,
 )
-from ulduar.freya import ARTIFACT_KINDS, Catalog, Dataset, NodeRef, install, onboard_project, open_catalog
+from ulduar.freya import (
+    ARTIFACT_KINDS,
+    Catalog,
+    Dataset,
+    NodeRef,
+    install,
+    ledger_transaction,
+    onboard_project,
+    open_catalog,
+    redact,
+)
 from ulduar.freya._records import _is_missing_partition
 
 INSUFFICIENT_PRIVILEGE = "42501"
@@ -188,6 +200,24 @@ def test_a_retry_naming_another_dataset_is_refused(archivum: Archivum, tmp_path:
         catalog.register_artifact("log", CHECKSUM, 1, dataset=catalog.register_dataset("a", "b"), record_id=record_id)
         with pytest.raises(UlduarError, match="different content"):
             catalog.register_artifact("log", CHECKSUM, 1, record_id=record_id)
+
+
+def test_a_retry_after_the_origin_was_redacted_returns_the_recorded_artifact(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = onboarded(archivum, tmp_path)
+    record_id, unredacted_id = _ids.uuid7(), _ids.uuid7()
+    with open_catalog(config) as catalog:
+        catalog.register_artifact("model", CHECKSUM, 5, origin="people/jane.bin", record_id=record_id)
+        catalog.register_artifact("model", CHECKSUM, 5, record_id=unredacted_id)
+    redact(config, "alpha", "artifact", record_id, "origin", "personal_data")
+    with open_catalog(config) as catalog:
+        again = catalog.register_artifact("model", CHECKSUM, 5, origin="people/jane.bin", record_id=record_id)
+        assert again == catalog.get_artifact(record_id) and again.origin is None
+        with pytest.raises(UlduarError, match="different content"):  # everything else is still compared
+            catalog.register_artifact("model", CHECKSUM, 6, origin="people/jane.bin", record_id=record_id)
+        with pytest.raises(UlduarError, match="different content"):  # no origin and no redaction of it
+            catalog.register_artifact("model", CHECKSUM, 5, origin="m.bin", record_id=unredacted_id)
 
 
 def test_an_old_month_without_a_partition_is_created_and_the_insert_retried(
@@ -569,3 +599,73 @@ def test_a_transaction_with_event_ats_creates_a_missing_partition_and_runs_the_w
         assert catalog.transaction("Inserting an old artifact", work, event_ats=[_ids.uuid7_time(artifact_id)]) == 2
         assert catalog.get_artifact(artifact_id).artifact_id == artifact_id
     assert partition_exists(archivum, "artifact", long_ago)
+
+
+def insert_artifact(tx: psycopg.Connection, project_id: uuid.UUID, artifact_id: uuid.UUID) -> None:
+    tx.execute(
+        "INSERT INTO ulduar.artifact (project_id, scope, artifact_id, event_at, kind, checksum_algorithm,"
+        " checksum, size_bytes) VALUES (%s, 'default', %s, %s, 'log', 'sha256', %s, 1)",
+        (project_id, artifact_id, _ids.uuid7_time(artifact_id), CHECKSUM),
+    )
+
+
+def drop_the_empty_partitions(config: Config) -> None:
+    """What a retention run does after its deletes: the ledger role drops the ended, empty partitions."""
+    with ledger_transaction(config, "Dropping the empty partitions") as tx:
+        tx.execute("SELECT ulduar.drop_empty_partitions(%s)", (datetime.now(UTC),))
+
+
+@pytest.mark.parametrize("drops", [1, 3], ids=["once", "in every round but the last"])
+def test_a_partition_dropped_between_its_creation_and_the_insert_is_made_again(
+    archivum: Archivum, tmp_path: Path, drops: int
+) -> None:
+    artifact_id = _ids.uuid7(ms_ago(450))
+    config = onboarded(archivum, tmp_path)
+    runs: list[int] = []
+
+    def work(tx: psycopg.Connection) -> int:
+        runs.append(1)
+        if 1 < len(runs) <= 1 + drops:  # the partition was just made and is still empty
+            drop_the_empty_partitions(config)
+        insert_artifact(tx, catalog.project.project_id, artifact_id)
+        return len(runs)
+
+    with open_catalog(config) as catalog:
+        if drops < 3:
+            assert catalog.transaction("Inserting", work, event_ats=[_ids.uuid7_time(artifact_id)]) == 2 + drops
+            assert catalog.get_artifact(artifact_id).artifact_id == artifact_id
+        else:  # three rounds of creating and inserting, then the failure is the caller's
+            with pytest.raises(UlduarError, match=r"^Inserting failed: no partition"):
+                catalog.transaction("Inserting", work, event_ats=[_ids.uuid7_time(artifact_id)])
+            assert len(runs) == 4
+
+
+def test_the_attempts_after_a_missing_partition_share_one_call_budget(archivum: Archivum, tmp_path: Path) -> None:
+    artifact_id = _ids.uuid7(ms_ago(450))
+
+    def work(tx: psycopg.Connection) -> None:
+        tx.execute("SELECT pg_sleep(1.2)")  # each attempt is inside the budget of 2 s; two of them are not
+        insert_artifact(tx, catalog.project.project_id, artifact_id)
+
+    with open_catalog(onboarded(archivum, tmp_path, call_budget_s=2)) as catalog:
+        with pytest.raises(ArchivumUnavailable, match=r"^Inserting failed: "):
+            catalog.transaction("Inserting", work, event_ats=[_ids.uuid7_time(artifact_id)])
+    assert count(archivum, "SELECT count(*) FROM ulduar.artifact") == 0
+
+
+def test_no_transaction_starts_once_the_call_budget_is_used_up(archivum: Archivum, tmp_path: Path) -> None:
+    long_ago = ms_ago(450)
+    artifact_id = _ids.uuid7(long_ago)
+
+    def work(tx: psycopg.Connection) -> None:
+        try:
+            insert_artifact(tx, catalog.project.project_id, artifact_id)
+        except psycopg.Error:
+            time.sleep(1.1)  # the client's own time, after the server ended the transaction's timer
+            raise
+
+    with open_catalog(onboarded(archivum, tmp_path, call_budget_s=1)) as catalog:
+        with pytest.raises(ArchivumUnavailable, match=r"^Inserting failed: the call budget of 1 s is used up$"):
+            catalog.transaction("Inserting", work, event_ats=[_ids.uuid7_time(artifact_id)])
+        assert catalog.find_artifacts() == []  # the session is still usable
+    assert not partition_exists(archivum, "artifact", long_ago)

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from tests.conftest import (
     CHECKSUM,
@@ -30,7 +33,13 @@ from tests.conftest import (
 from ulduar import _db, _ids
 from ulduar._schema import HISTORIES
 from ulduar.config import Config
-from ulduar.errors import ConfigurationError, SchemaVersionError, UlduarError, UnknownRecordError
+from ulduar.errors import (
+    ArchivumUnavailable,
+    ConfigurationError,
+    SchemaVersionError,
+    UlduarError,
+    UnknownRecordError,
+)
 from ulduar.freya import (
     Project,
     ReapplyResult,
@@ -168,6 +177,74 @@ def test_a_role_name_that_needs_quoting_is_granted_safely(archivum: Archivum, tm
             su.execute('DROP ROLE "ulduar_test_""quote"')
 
 
+@pytest.mark.parametrize(
+    ("grant", "reason"),
+    [
+        ("", "it is the owner of schema ulduar or a member of it"),
+        ("GRANT {ledger} TO {role}", "it is the owner of schema ulduar or a member of it"),
+        ("ALTER ROLE {role} BYPASSRLS", "it has BYPASSRLS"),
+        ("ALTER ROLE {role} SUPERUSER", "it is a superuser"),
+    ],
+    ids=["ledger role", "member of the ledger role", "bypassrls", "superuser"],
+)
+def test_a_role_that_project_isolation_does_not_bind_is_refused_as_a_recorder(
+    archivum: Archivum, tmp_path: Path, grant: str, reason: str
+) -> None:
+    config = archivum.config(tmp_path, project="alpha")
+    install(config)
+    role = archivum.recorders[-1].role if grant else archivum.ledger_role
+    if grant:
+        names = {"ledger": sql.Identifier(archivum.ledger_role), "role": sql.Identifier(role)}
+        with archivum.superuser() as su:
+            su.execute(sql.SQL(grant).format(**names))
+    with pytest.raises(UlduarError, match=f"Login role {role} cannot record: {reason}") as caught:
+        onboard_project(config, "alpha", role)
+    assert type(caught.value) is UlduarError
+    assert count(archivum, "SELECT count(*) FROM ulduar.project") == 0
+    assert count(archivum, "SELECT count(*) FROM ulduar.project_member") == 0
+
+
+def test_a_member_of_the_schema_owner_is_refused_whichever_login_runs_the_ledger_calls(
+    archivum: Archivum, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = archivum.config(tmp_path, project="alpha")
+    install(config)
+    role = archivum.recorders[-1].role
+    operator = archivum.new_recorder()  # becomes the ledger login; dropped with the other roles
+    owner = sql.Identifier(archivum.ledger_role)
+    with archivum.superuser() as su:
+        for member in (operator.role, role):
+            su.execute(sql.SQL("GRANT {} TO {}").format(owner, sql.Identifier(member)))
+    monkeypatch.setenv(archivum.ledger_env, os.environ[operator.env])
+    reason = "it is the owner of schema ulduar or a member of it"
+    with pytest.raises(UlduarError, match=f"Login role {role} cannot record: {reason}"):
+        onboard_project(config, "alpha", role)
+    assert count(archivum, "SELECT count(*) FROM ulduar.project") == 0
+    onboard_project(config, "alpha", archivum.new_recorder().role)  # the same login onboards an ordinary recorder
+
+
+@pytest.mark.parametrize(
+    ("steps", "power", "reason"),
+    [(1, "BYPASSRLS", "has BYPASSRLS"), (2, "SUPERUSER", "is a superuser")],
+    ids=["bypassrls", "superuser, indirectly"],
+)
+def test_a_role_that_can_become_one_that_isolation_does_not_bind_is_refused_as_a_recorder(
+    archivum: Archivum, tmp_path: Path, steps: int, power: str, reason: str
+) -> None:
+    config = archivum.config(tmp_path, project="alpha")
+    install(config)
+    role = archivum.recorders[-1].role
+    chain = [role, *(archivum.new_recorder().role for _ in range(steps))]  # each a member of the next
+    with archivum.superuser() as su:
+        for member, group in pairwise(chain):
+            su.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(member)))
+        su.execute(sql.SQL("ALTER ROLE {} {}").format(sql.Identifier(chain[-1]), sql.SQL(power)))
+    refusal = f"Login role {role} cannot record: it is a member of role {chain[-1]}, which {reason}"
+    with pytest.raises(UlduarError, match=refusal):
+        onboard_project(config, "alpha", role)
+    assert count(archivum, "SELECT count(*) FROM ulduar.project") == 0
+
+
 # --- declaring and applying retention ---
 
 
@@ -277,6 +354,97 @@ def test_the_latest_rule_wins_and_keep_for_ever_stops_retention(archivum: Archiv
 def test_apply_needs_a_timezone_aware_now(archivum: Archivum, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         apply_history_retention(archivum.config(tmp_path), now=datetime(2030, 1, 1))  # noqa: DTZ001
+
+
+def project_id_of(archivum: Archivum, project: str) -> uuid.UUID:
+    with archivum.superuser() as su:
+        row = su.execute("SELECT project_id FROM ulduar.project WHERE name = %s", (project,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def artifacts_of(archivum: Archivum, project: str) -> int:
+    query = "SELECT count(*) FROM ulduar.artifact WHERE project_id = %s"
+    return count(archivum, query, project_id_of(archivum, project))
+
+
+def projects_with_old_artifacts(archivum: Archivum, tmp_path: Path, *days: int, lock_timeout_s: int) -> list[Config]:
+    """One project per entry of *days* (alpha, beta, ...), each with an artifact that old and a 30 day rule.
+
+    The rules are applied in the order of the project ids, which is the order the projects are onboarded in.
+    """
+    configs = []
+    for project, age in zip(("alpha", "beta", "gamma"), days, strict=False):
+        config = onboarded(archivum, tmp_path, project, lock_timeout_s=lock_timeout_s)
+        old_artifacts(config, age)
+        declare_history_retention(config, project, "artifact", 30)
+        configs.append(config)
+    return configs
+
+
+def test_a_rule_that_fails_does_not_stop_the_others_and_the_error_says_what_was_applied(
+    archivum: Archivum, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, OLDER_DAYS, lock_timeout_s=1)
+    caplog.set_level(logging.INFO, logger="ulduar.freya.history")
+    lock = retention_lock_name(project_id_of(archivum, "alpha"), "artifact")
+    with archivum.superuser() as holder, holder.transaction():
+        holder.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
+        with pytest.raises(ArchivumUnavailable) as caught:
+            apply_history_retention(alpha, dry_run=False)
+    message = str(caught.value)
+    assert message.startswith("Retention failed for 1 of 2 histories, first artifact of project alpha — ")
+    assert message.endswith("; applied: project beta artifact 1 row(s)")
+    assert type(caught.value.__cause__) is ArchivumUnavailable
+    assert (artifacts_of(archivum, "alpha"), artifacts_of(archivum, "beta")) == (1, 0)
+    assert not partition_exists(archivum, "artifact", ms_ago(OLDER_DAYS))  # emptied by what was applied
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].startswith("artifact retention of project alpha failed: ")
+
+
+def test_a_failed_partition_drop_still_says_what_was_applied(archivum: Archivum, tmp_path: Path) -> None:
+    [alpha] = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, lock_timeout_s=1)
+    with archivum.superuser() as holder, holder.transaction():
+        holder.execute("LOCK TABLE ulduar.artifact IN ACCESS SHARE MODE")  # the delete passes, the drop does not
+        with pytest.raises(ArchivumUnavailable) as caught:
+            apply_history_retention(alpha, dry_run=False)
+    message = str(caught.value)
+    assert message.startswith("Dropping the emptied partitions failed: ")
+    assert message.endswith("; applied: project alpha artifact 1 row(s)")
+    assert artifacts_of(archivum, "alpha") == 0
+
+
+def test_a_rule_and_the_partition_drop_failing_together_are_both_named(archivum: Archivum, tmp_path: Path) -> None:
+    alpha, _ = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, OLD_DAYS, lock_timeout_s=1)
+    lock = retention_lock_name(project_id_of(archivum, "alpha"), "artifact")
+    with archivum.superuser() as holder, holder.transaction():
+        holder.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
+        holder.execute("LOCK TABLE ulduar.artifact IN ACCESS SHARE MODE")  # the delete passes, the drop does not
+        with pytest.raises(ArchivumUnavailable) as caught:
+            apply_history_retention(alpha, dry_run=False)
+    message = str(caught.value)
+    assert message.startswith("Retention failed for 1 of 2 histories, first artifact of project alpha — ")
+    assert "; Dropping the emptied partitions failed: " in message
+    assert message.endswith("; applied: project beta artifact 1 row(s)")
+
+
+def test_a_lost_connection_stops_retention_and_says_what_was_applied(archivum: Archivum, tmp_path: Path) -> None:
+    alpha, _, _ = projects_with_old_artifacts(archivum, tmp_path, OLD_DAYS, OLD_DAYS, OLD_DAYS, lock_timeout_s=30)
+    lock = retention_lock_name(project_id_of(archivum, "beta"), "artifact")
+    with archivum.superuser() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+        applying = pool.submit(apply_history_retention, alpha, dry_run=False)
+        wait_until_blocked(archivum)
+        holder.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        with pytest.raises(ArchivumUnavailable) as caught:
+            applying.result(timeout=60)
+    message = str(caught.value)
+    assert message.startswith("Retention failed for 1 of 3 histories, first artifact of project beta — ")
+    assert message.endswith("; the connection was lost, 1 not tried; applied: project alpha artifact 1 row(s)")
+    assert [artifacts_of(archivum, p) for p in ("alpha", "beta", "gamma")] == [0, 1, 1]
 
 
 # --- redaction ---

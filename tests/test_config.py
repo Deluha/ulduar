@@ -158,6 +158,14 @@ def test_toml_syntax_error_is_named(tmp_path: Path) -> None:
     assert str(path) in str(caught.value)
 
 
+def test_a_file_that_is_not_utf8_is_named(tmp_path: Path) -> None:
+    path = tmp_path / "ulduar.toml"
+    path.write_bytes(b"version = 1\n# \xff\n")
+    with pytest.raises(ConfigurationError, match="not valid UTF-8") as caught:
+        load_config(path)
+    assert str(path) in str(caught.value)
+
+
 # --- the optional [archive] section ---
 
 S3_ARCHIVE = """
