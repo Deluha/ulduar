@@ -57,9 +57,11 @@ The catalog and lineage, and the Archivum they live in (`ulduar/README.md`, `uld
 - Onboarding, history retention and redaction: `onboard_project`, `declare_history_retention`,
   `apply_history_retention`, `redact`.
 - Isolation between projects and append-only history are enforced by the database, not by the library.
-- The first runtime dependency: `psycopg>=3.2,<4`, with the `binary` extra.
+- The first runtime dependency: `psycopg>=3.2.4,<4`, with the `binary` extra.
 - Packaging check, Python 3.11–3.15 CI matrix, branch-coverage floor, dev-tool lock, digest-pinned images,
   weekly scan and a threat model.
+- CI and the development set-ups install from hashed locks, and CI also tests the lowest supported dependency
+  versions.
 
 Upgrade notes: a consumer installs the Archivum with `freya.install` as the ledger role (see
 `ulduar/freya/README.md`).

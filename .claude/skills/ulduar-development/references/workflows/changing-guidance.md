@@ -41,9 +41,10 @@ Run `references/qa-and-ci.md#verify`, then the task-specific checks below.
 ## Docs to update
 
 - `references/checkers.md` when a checker rule changes
-- `references/qa-and-ci.md` when a hook, a permission gate or a workflow changes (docs-sync needs it for
-  `.github/workflows/` and `.claude/hooks/`)
-- `references/recipes.md` (the roles table) when `.claude/agents/` changes (docs-sync needs it)
+- `references/qa-and-ci.md` when a hook, a permission gate or a workflow changes (it is the docs-sync doc of
+  `.github/workflows/`, `.claude/hooks/`, `.devcontainer/`, `.pre-commit-config.yaml`, `.gitleaks.toml` and
+  `.github/dependabot.yml`)
+- `references/recipes.md` (the roles table) when `.claude/agents/` changes (their docs-sync doc)
 - `references/architecture.md` (the `.claude/` row of the module map) when a skill, rule, agent or hook is added or removed
 
 ## ⚑ Ask first

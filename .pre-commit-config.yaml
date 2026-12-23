@@ -1,7 +1,8 @@
 # Pre-commit hooks for Project Ulduar.
 #
-# Enable once per clone: `pip install -e ".[dev]"` then `pre-commit install` (the
-# cloud session-start hook and the dev container do both).
+# Enable once per clone: `pip install --require-hashes -r requirements/dev.lock`,
+# `pip install --no-deps --no-build-isolation -e .`, then `pre-commit install` (the
+# cloud session-start hook and the dev container do it).
 #
 # Thereafter the hooks below run automatically on `git commit`. Bypass a single
 # commit with `git commit --no-verify`.

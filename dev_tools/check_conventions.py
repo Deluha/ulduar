@@ -63,7 +63,9 @@ SKIP_NAMES = {
 CLI_MODULES = {"argparse", "click", "typer"}
 CLI_ENTRY = PACKAGE + "mimiron.py"
 # C8: secrets and build artifacts that must never be tracked.
-FORBIDDEN_TRACKED_RE = re.compile(r"(^|/)(\.env(\..*)?|[^/]*\.(pem|pfx|key|egg-info)|settings\.local\.json)(/|$)")
+FORBIDDEN_TRACKED_RE = re.compile(
+    r"(^|/)(\.env(\..*)?|[^/]*\.(pem|pfx|p12|key|egg-info)|\.pgpass|settings\.local\.json)(/|$)"
+)
 
 Source = tuple[str, str]
 

@@ -28,6 +28,7 @@ that run against the local test services — a PostgreSQL 18 server and an S3-co
 | `test_freya_lineage.py` | Lineage: edges between artifacts and datasets, the run reference, a missing partition created for an edge, cycles and unknown nodes refused with nothing kept, self-edge and empty parents, isolation between projects, idempotent edges by `record_ids`, opposite edges in flight together (also under a repeatable-read role default), an edge outside READ COMMITTED refused, ancestors and descendants on a diamond (each node once at its minimum depth), `max_depth`, a walk over a cycle; edges retried after a node aged out still recorded | db |
 | `test_check_conventions.py` | Convention rules C1–C10 on synthetic input, then the real repository | no |
 | `test_check_docs_sync.py` | The docs-sync classifier (a package README satisfying no component, dependency files needing no doc), token rules, git parsing | no |
+| `test_dev_lock.py` | `dev.lock` satisfies every declared requirement and marks exactly the base and `dev` ones as direct; `lowest.in` and `lowest.lock` pin every runtime floor; both locks pin `psycopg-binary` at the version of `psycopg`; each check reports a mutated input | no |
 | `test_check_guidance_integrity.py` | Each guidance check on a miniature tree, then the real repository | no |
 | `test_post_edit_check.py` | The post-edit hook: which file it checks, decision order, exit codes | no |
 | `test_verify.py` | The verify step list and the service requirement it exports | no |

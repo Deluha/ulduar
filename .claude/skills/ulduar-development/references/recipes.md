@@ -62,7 +62,7 @@ task over.
 | Sweeps, greps, reads over three files | `reader` | Returns conclusions + `file:line`, not dumps |
 | Implementation, tests, mechanical edits, README/docs, release-notes text | `implementer` | One writer per independent file; ≤3 in parallel; small edits: orchestrator, per the threshold |
 | Targeted checks: the tests and checkers for the touched files | `implementer` | Same brief as the edit; summary line and failing output pasted verbatim |
-| Diff review (bugs, R1–R11, simplicity audit, messages/CLI) | `reviewer` | Every non-trivial diff; never the author |
+| Diff review (bugs, R1–R11, simplicity audit, messages/CLI) | `reviewer` | Every non-trivial diff, the partly machine-checked rules included (`references/checkers.md#checker-project-conventions`); never the author |
 | Final call, fixes to review findings | Orchestrator decides; `implementer` applies (or the orchestrator, under the small-edit threshold) | Re-review only if the fix is non-trivial |
 | Done gate | Orchestrator, itself | Reads the actual `git diff` and runs the verify with the test services up; a subagent's summary is never evidence of done |
 

@@ -51,7 +51,7 @@ jobs:
       - name: Install the dev tools from the hashed lock, then the project
         run: |
           pip install --require-hashes -r requirements/dev.lock
-          pip install --no-deps -e .
+          pip install --no-deps --no-build-isolation -e .
       # pre-commit's hook environments (the `language: python` hooks build a
       # virtualenv each); keyed on the config and the exact interpreter, so a
       # hook bump or a new runner Python starts a fresh cache.

@@ -41,7 +41,8 @@ For development (Python 3.11 or newer, Docker for the local test services):
 ```bash
 git clone https://github.com/Deluha/ulduar.git
 cd ulduar
-pip install -e ".[dev]"
+pip install --require-hashes -r requirements/dev.lock
+pip install --no-deps --no-build-isolation -e .
 pre-commit install
 python dev_tools/services.py start
 python dev_tools/verify.py

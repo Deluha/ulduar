@@ -86,7 +86,7 @@ stores, reads, verifies, reconciles and rebuilds, and deletes by retention, clea
   already be an archive, or a manifest or a maintenance record is not format 1 or cannot be read; raised by
   `open_archive`, `apply_retention`, `clean_incomplete`, `purge` and `rebuild`). A message names the object (project, variable, step, host) and
   never a connection string, a password or a credential's value.
-- One runtime dependency: `psycopg>=3.2,<4` (needs a system libpq 16 or newer; the extra
+- One runtime dependency: `psycopg>=3.2.4,<4` (needs a system libpq 16 or newer; the extra
   `project-ulduar[binary]` brings a bundled one). Adding another is an ask-first decision. One optional
   extra beside `binary`: `project-ulduar[s3]` (`boto3>=1.36,<2`), the S3 backend's client; without it
   `open_store` raises `ConfigurationError` for an s3 archive.

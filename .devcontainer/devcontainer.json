@@ -1,14 +1,15 @@
 // Project Ulduar dev container (GitHub Codespaces and VS Code Dev Containers).
 // Three services (docker-compose.yml): the Python workspace, a PostgreSQL 18 test
 // instance and a MinIO test object store, all sharing one network namespace, so the
-// tests reach both on 127.0.0.1. The project installs into the image's Python with
-// the dev extra, and the git hooks are wired on create.
+// tests reach both on 127.0.0.1. On create the dev tools install into the image's
+// Python from the hashed lock requirements/dev.lock, then the project without its
+// dependencies, and the git hooks are wired.
 {
   "name": "Project Ulduar",
   "dockerComposeFile": "docker-compose.yml",
   "service": "app",
   "workspaceFolder": "/workspace",
-  "postCreateCommand": "pip install -e '.[dev]' && pre-commit install",
+  "postCreateCommand": "pip install --require-hashes -r requirements/dev.lock && pip install --no-deps --no-build-isolation -e . && pre-commit install",
   "customizations": {
     "vscode": {
       "extensions": ["ms-python.python", "charliermarsh.ruff"],

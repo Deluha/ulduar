@@ -8,9 +8,10 @@ Python 3.11 or newer and Docker:
 ```bash
 git clone https://github.com/Deluha/ulduar.git
 cd ulduar
-pip install -e ".[dev]"             # editable install with the tooling
-pre-commit install                  # git hooks, all stages
-python dev_tools/services.py start  # PostgreSQL 18 and MinIO test services
+pip install --require-hashes -r requirements/dev.lock  # the tooling, from the hashed lock
+pip install --no-deps --no-build-isolation -e .        # the project, editable
+pre-commit install                                     # git hooks, all stages
+python dev_tools/services.py start                     # PostgreSQL 18 and MinIO test services
 ```
 
 ## QA gates (run before every commit)
