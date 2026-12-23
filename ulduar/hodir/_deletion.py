@@ -6,16 +6,20 @@ later, so a deletion is the same protocol whatever the cause (hard rule 5, H15, 
 
 Transaction 1 records the intent (or finds the open one of its own cause a failed run left) and commits; the
 intent's record is then written to the store; transaction 2 takes the address lock and, when no version of the
-object is left (an earlier attempt deleted it), records `confirmed`; else either records `cancelled` (a put
-registered the content after the intent and relied on the object, or the object is not due any more) or deletes
+object is left (an earlier attempt deleted it), records `confirmed`, unless a put registered the content after the
+intent and the object is not due: the put overrode the deletion, so it records `cancelled` and logs an error, for the
+object is missing. Else it either records `cancelled` (a later put relied on the object, or it is not due) or deletes
 every version of the object and records `confirmed`. The lock is held for the object's deletes, the check that
-none is left and the outcome row only, so a put of the same content waits for the outcome and then finds the
-object gone or still there, never half-deleted. The manifests of the address are deleted after the commit, best
-effort. A manifest left behind names no object, which is harmless until the same content is put again (a rebuild
-adopts a manifest whose object exists, so it would bring the deleted artifact back): `clean_incomplete` deletes it
-once it is past the grace period, and a retried put of its artifact is refused before it stores anything. A deletion
-that cannot finish (a version remains, the store refused, the Archivum was slow) leaves the intent open: the next run
-resumes it.
+none is left and the outcome row only, so a put of the same content waits for the outcome and then finds the object
+gone or still there, never half-deleted. From the delete on the transaction has no time limit, so the call budget
+cannot free the lock under a running delete. If the session dies during the delete, or the store runs a request after
+the client gave up, a late delete can remove an object a put has just registered: the missing-object rule reports it
+while the intent is still open, else only a verification or a reconciliation does. The manifests of the address are
+deleted after the commit, best effort. A manifest left behind names no object, which is harmless until the same
+content is put again (a rebuild adopts a manifest whose object exists, so it would bring the deleted artifact back):
+`clean_incomplete` deletes it once it is past the grace period, and a retried put of its artifact is refused before it
+stores anything. A deletion that cannot finish (a version remains, the store refused, the Archivum was slow) leaves
+the intent open: the next run resumes it.
 """
 
 from __future__ import annotations
@@ -113,11 +117,14 @@ def _settle(
 ) -> _Settled:
     """Transaction 2, under the address lock: confirm the deletion, cancel it, or delete the object and confirm it.
 
-    No version left means a previous attempt deleted the object and failed before recording it: it is confirmed
-    whatever else holds, so a half-done deletion is never cancelled while registrations stay live without their
-    object. Otherwise nothing is deleted that is not due at the moment of deletion: a registration after the
-    intent, or a *still_due* that now says no (a rule lengthened since, an intent resumed after the cause went
-    away), cancels it.
+    No version left means a previous attempt deleted the object and failed before recording it: it is confirmed, so
+    a half-done deletion does not leave registrations live without their object. The exception is a put that
+    registered the object after the intent and is not due: `cancelled` and an error, the registration staying live
+    until the object is put again. Such a put whose registration is due too is confirmed, with a detail and a warning.
+    Otherwise nothing is deleted that is not due at the moment of
+    deletion: a registration after the intent, or a *still_due* that now says no (a rule lengthened since, an intent
+    resumed after the cause went away), cancels it. The delete itself runs without the transaction's time limits
+    (`hold_lock_through_delete`).
     """
     scope, checksum = intent.scope, intent.checksum
     _archivum.lock_address(tx, project.project_id, scope, checksum)
@@ -126,13 +133,14 @@ def _settle(
         return None, "skipped", "another run settled the intent", []
     key = _layout.object_key(project.name, scope, checksum)
     if not store.any_version_left(key):
-        return _archivum.insert_outcome(tx, project, intent, "confirmed"), "confirmed", None, manifests(tx)
+        return _settle_missing(tx, project, intent, still_due, manifests)
     if _archivum.registered_after(tx, project.project_id, scope, checksum, intent.recorded_at):
         outcome = _archivum.insert_outcome(tx, project, intent, "cancelled")
         return outcome, "cancelled", "a put registered the object after the intent", []
     if not still_due(tx):
         outcome = _archivum.insert_outcome(tx, project, intent, "cancelled")
         return outcome, "cancelled", "the object is not due any more", []
+    _archivum.hold_lock_through_delete(tx)
     store.delete_every_version(key)
     if store.any_version_left(key):
         logger.warning(
@@ -143,6 +151,28 @@ def _settle(
         )
         return None, "open", "a version of the object remains", []
     return _archivum.insert_outcome(tx, project, intent, "confirmed"), "confirmed", None, manifests(tx)
+
+
+def _settle_missing(
+    tx: Connection,
+    project: Project,
+    intent: DeletionRecord,
+    still_due: Callable[[Connection], bool],
+    manifests: Callable[[Connection], list[str]],
+) -> _Settled:
+    """Settle an intent whose object has no version left, under the address lock (`_settle`)."""
+    scope, checksum, detail = intent.scope, intent.checksum, None
+    if _archivum.registered_after(tx, project.project_id, scope, checksum, intent.recorded_at):
+        short = _layout.short_checksum(checksum)
+        if not still_due(tx):
+            detail = "a put registered the object after the intent, but the object is missing: put it again"
+            logger.error(
+                "deletion %s of object %s in scope %s is cancelled: %s", intent.deletion_id, short, scope, detail
+            )
+            return _archivum.insert_outcome(tx, project, intent, "cancelled"), "cancelled", detail, []
+        detail = "the object is gone, though a put had registered it after the intent"
+        logger.warning("deletion %s of object %s in scope %s: %s", intent.deletion_id, short, scope, detail)
+    return _archivum.insert_outcome(tx, project, intent, "confirmed"), "confirmed", detail, manifests(tx)
 
 
 def manifest_keys(tx: Connection, project: Project, scope: str, checksum: bytes) -> list[str]:

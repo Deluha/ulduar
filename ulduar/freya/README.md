@@ -21,6 +21,7 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 | `history.py` | Ledger-role calls: `onboard_project`, `declare_history_retention`, `apply_history_retention`, `redact`, `reapply_removals`, and the history records; the only code that issues `UPDATE` or `DELETE` against history |
 | `steps/0001_catalog.sql` | Step 1: roles, tables, functions, triggers, partitions, row-level security and grants |
 | `steps/0002_archive.sql` | Step 2 (additive): the archive's tables, the registration trigger, `artifact_is_archived`, the history list widened, the partition functions replaced |
+| `steps/0003_deletion_order.sql` | Step 3 (additive): `archive_deletion.first_recorded_at`, `artifact_is_archived` counting it, `pg_temp` named last in the `search_path` of `ensure_partitions` |
 
 ## How it works
 
@@ -75,15 +76,15 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 | `history_retention_rule`, `history_retention_action`, `redaction` | The retention and redaction records of D40; never age out, never redacted |
 | `schema_ledger` | The ledger table (bootstrap) |
 
-### Schema overview (step 2)
+### Schema overview (steps 2 and 3)
 
 | Object | Notes |
 |---|---|
 | `archive_registration` | An artifact whose object Hodir stored: one row per artifact, with the artifact's own scope and `event_at` and its `retention_class` (NULL: kept for ever). No foreign key to the partitioned `artifact` (making a partition would lock this table); the trigger `check_archive_registration` refuses an artifact that is not in the project with that scope and time (`UL002`, `UnknownRecordError`). Leaves only with its artifact, by retention |
 | `archive_retention_rule` | Retention rules per (project, class), appended by the ledger role; the latest wins. The recording role can only read it |
-| `archive_deletion` | The record of every deletion from the archive: an intent, then its `confirmed` or `cancelled` outcome (one per intent), the cause (`retention`, `incomplete_put`, `purge`), and for a purge the reason. Never ages out, never redacted. `rule_id` is not a foreign key (a rebuild restores deletion records into an Archivum that may lack the rule) |
+| `archive_deletion` | The record of every deletion from the archive: an intent, then its `confirmed` or `cancelled` outcome (one per intent), the cause (`retention`, `incomplete_put`, `purge`), and for a purge the reason. Never ages out, never redacted. `rule_id` is not a foreign key (a rebuild restores deletion records into an Archivum that may lack the rule). `first_recorded_at` (step 3) is NULL, except for a row a rebuild restored: the `recorded_at` it had in the lost Archivum |
 | `archive_check`, `archive_finding` | One verification or reconciliation and what it found per object; monthly partitions; age out through history retention |
-| `artifact_is_archived(project, artifact)` | True while the artifact has a registration and no confirmed deletion of its content (project, scope, checksum) was recorded after it; both times are the database's `recorded_at`, never a client's |
+| `artifact_is_archived(project, artifact)` | True while the artifact has a registration and no confirmed deletion of its content (project, scope, checksum) was recorded after it. A registration counts from its `recorded_at`, a deletion from the earlier of `recorded_at` and `first_recorded_at` (step 3); never from a client's `event_at` |
 | `history_retention_rule.history` | The CHECK list is widened to `artifact`, `lineage_edge`, `archive_check`, `archive_finding` (a test holds `HISTORIES` equal to it) |
 
 - Step 2 follows step 1's conventions: UUIDv7 ids whose time is `event_at`, `recorded_at` stamped by the database,
@@ -91,6 +92,9 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   project's rows of the four archive tables), append-only triggers (`DELETE:retention` on the registration and the two
   check histories, none on the rule and the deletion record) and `refuse_truncate` on all five tables and every
   partition.
+- `ensure_partitions` is the one `SECURITY DEFINER` function, so its `search_path` names `pg_temp` last (step 3):
+  unnamed, the caller's temporary schema is searched first for types, and a recording role could have its own code run
+  as the ledger role.
 
 - Every id is a UUIDv7 whose time equals the row's `event_at` (a CHECK). `recorded_at` is the database's time: a
   `BEFORE INSERT` trigger (`stamp_recorded_at`) on every table that has it overwrites whatever the inserting role

@@ -50,6 +50,7 @@ from ulduar.freya.ledger import (
 
 STEP_ONE_FILE = "0001_catalog.sql"
 STEP_TWO_FILE = "0002_archive.sql"
+STEP_THREE_FILE = "0003_deletion_order.sql"
 APPLIED_LOG = "applied Archivum schema step"
 PARTITIONED = ("lineage_edge", "artifact", "archive_check", "archive_finding")
 BREAKING_TWO = (
@@ -183,15 +184,17 @@ def test_install_applies_every_step_in_order_to_an_empty_database_and_records_th
     caplog.set_level(logging.INFO, logger="ulduar.freya.ledger")
     status = install(archivum.config(tmp_path))
     assert status == SchemaStatus(
-        applied_step=2, known_step=2, pending=(), min_library_version="0.1.0", compatible=True
+        applied_step=3, known_step=3, pending=(), min_library_version="0.1.0", compatible=True
     )
-    one, two = ledger_rows(archivum)
+    one, two, three = ledger_rows(archivum)
     assert one[:3] == (1, "catalog", "additive") and one[4] == "0.1.0"
     assert one[3] == sha256(real_step_one()).digest()
     assert two[:3] == (2, "archive", "additive") and two[4] == "0.1.0"
     assert two[3] == sha256((files("ulduar.freya") / "steps" / STEP_TWO_FILE).read_bytes()).digest()
-    assert one[5] and two[5]
-    assert applied_log_count(caplog) == 2
+    assert three[:3] == (3, "deletion_order", "additive") and three[4] == "0.1.0"
+    assert three[3] == sha256((files("ulduar.freya") / "steps" / STEP_THREE_FILE).read_bytes()).digest()
+    assert one[5] and two[5] and three[5]
+    assert applied_log_count(caplog) == 3
 
 
 def test_a_second_install_applies_nothing(archivum: Archivum, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -291,9 +294,9 @@ def test_two_installs_at_once_apply_the_step_once_and_both_succeed(
     config = archivum.config(tmp_path, lock_timeout_s=60)
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = [f.result() for f in [pool.submit(install, config), pool.submit(install, config)]]
-    assert all(s.applied_step == 2 and s.pending == () for s in statuses)
-    assert [r[0] for r in ledger_rows(archivum)] == [1, 2]
-    assert applied_log_count(caplog) == 2
+    assert all(s.applied_step == 3 and s.pending == () for s in statuses)
+    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3]
+    assert applied_log_count(caplog) == 3
 
 
 def test_a_ledger_lock_held_beyond_the_lock_timeout_is_a_ledger_error(archivum: Archivum, tmp_path: Path) -> None:
@@ -302,7 +305,7 @@ def test_a_ledger_lock_held_beyond_the_lock_timeout_is_a_ledger_error(archivum: 
         holder.execute("SELECT pg_advisory_lock(%s)", (LEDGER_LOCK_KEY,))
         with pytest.raises(LedgerError, match="ledger lock"):
             install(config)
-    assert install(config).applied_step == 2
+    assert install(config).applied_step == 3
 
 
 # --- check_schema and schema_status ---
@@ -335,15 +338,15 @@ def test_an_unknown_applied_breaking_step_is_refused_and_an_additive_one_accepte
 ) -> None:
     insert = (
         "INSERT INTO ulduar.schema_ledger (step, name, kind, checksum, min_library_version, applied_by_version)"
-        " VALUES (3, 'from_the_future', %s, decode(repeat('01', 32), 'hex'), '0.1.0', '9.9.9')"
+        " VALUES (4, 'from_the_future', %s, decode(repeat('01', 32), 'hex'), '0.1.0', '9.9.9')"
     )
     with archivum.superuser() as su:
         su.execute(insert, ("additive",))
     with ledger_connection(installed) as conn:
         status = check_schema(conn, load_steps())
-    assert (status.applied_step, status.known_step, status.compatible) == (3, 2, True)
+    assert (status.applied_step, status.known_step, status.compatible) == (4, 3, True)
     with archivum.superuser() as su:
-        su.execute("UPDATE ulduar.schema_ledger SET kind = 'breaking' WHERE step = 3")
+        su.execute("UPDATE ulduar.schema_ledger SET kind = 'breaking' WHERE step = 4")
     with ledger_connection(installed) as conn, pytest.raises(SchemaVersionError, match="from_the_future"):
         check_schema(conn, load_steps())
     with pytest.raises(SchemaVersionError, match="from_the_future"):
@@ -657,12 +660,75 @@ def test_step_two_applies_over_step_one_and_the_rows_of_step_one_stay(archivum: 
     with archivum.superuser() as su:
         assert su.execute("SELECT to_regclass('ulduar.archive_registration')").fetchone() == (None,)
     status = install(config)
-    assert (status.applied_step, status.pending) == (2, ())
+    assert (status.applied_step, status.pending) == (3, ())
     with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
         assert inside.execute("SELECT artifact_id FROM ulduar.artifact").fetchall() == [(artifact,)]
         insert_registration(inside, project, artifact)
         insert_history_rule(inside, project, "archive_check")
-    assert [r[0] for r in ledger_rows(archivum)] == [1, 2]
+    assert [r[0] for r in ledger_rows(archivum)] == [1, 2, 3]
+
+
+# --- what step 3 builds ---
+
+
+def test_step_three_applies_over_steps_one_and_two_and_old_deletion_rows_stay_readable(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    config = archivum.config(tmp_path)
+    assert _install(config, load_steps()[:2], allow_breaking=False).applied_step == 2
+    deletion_id = uuid7()
+    with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
+        project = seed_project(inside)
+        inside.execute(
+            "INSERT INTO ulduar.archive_deletion (project_id, deletion_id, event_at, scope, checksum, size_bytes,"
+            " stage, cause) VALUES (%s, %s, %s, 'default', %s, 0, 'intent', 'incomplete_put')",
+            (project, deletion_id, uuid7_time(deletion_id), b"\x00" * 32),
+        )
+    assert install(config).applied_step == 3
+    with ledger_connection(config) as conn, _db.transaction(conn, config.archivum) as inside:
+        rows = inside.execute("SELECT deletion_id, first_recorded_at FROM ulduar.archive_deletion").fetchall()
+    assert rows == [(deletion_id, None)]
+
+
+def test_a_restored_deletion_time_that_cannot_be_read_back_is_refused(archivum: Archivum, installed: Config) -> None:
+    recorder = archivum.recorders[0]
+    with ledger_connection(installed) as conn, _db.transaction(conn, installed.archivum) as inside:
+        project = seed_project(inside)
+        inside.execute(
+            "INSERT INTO ulduar.project_member (role_name, project_id) VALUES (%s, %s)", (recorder.role, project)
+        )
+    join_group(archivum, recorder.role)
+    insert = (
+        "INSERT INTO ulduar.archive_deletion (project_id, deletion_id, event_at, scope, checksum, size_bytes,"
+        " stage, cause, first_recorded_at) VALUES (%s, %s, %s, 'default', %s, 0, 'intent', 'incomplete_put', %s)"
+    )
+
+    def params(first_recorded_at: str) -> tuple[object, ...]:
+        deletion_id = uuid7()
+        return (project, deletion_id, uuid7_time(deletion_id), b"\x00" * 32, first_recorded_at)
+
+    with _db.open_connection(recorder.env, installed.archivum) as conn:
+        for unreadable in ("-infinity", "0001-01-01 00:00:00+00 BC"):
+            with pytest.raises(psycopg.errors.CheckViolation), _db.transaction(conn, installed.archivum) as inside:
+                inside.execute(insert, params(unreadable))
+        with _db.transaction(conn, installed.archivum) as inside:
+            assert inside.execute(insert, params("2026-01-01 00:00:00+00")).rowcount == 1
+
+
+def test_a_recording_role_cannot_run_its_own_code_as_the_ledger_role_through_a_temporary_type(
+    archivum: Archivum, installed: Config
+) -> None:
+    recorder = archivum.recorders[0]
+    join_group(archivum, recorder.role)
+    with _db.open_connection(recorder.env, installed.archivum) as conn:
+        with _db.transaction(conn, installed.archivum) as inside:
+            inside.execute(
+                "CREATE FUNCTION pg_temp.probe(v pg_catalog.text) RETURNS boolean LANGUAGE plpgsql AS"
+                " $$ BEGIN RAISE EXCEPTION 'check ran as %', current_user; END $$"
+            )
+            inside.execute("CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (pg_temp.probe(VALUE))")
+        with _db.transaction(conn, installed.archivum) as inside:  # the probe raises if it ever runs
+            assert inside.execute("SELECT ulduar.ensure_partitions(now(), 0)").fetchone() == (0,)
 
 
 def test_installing_again_changes_nothing_and_every_archive_table_has_forced_row_level_security(

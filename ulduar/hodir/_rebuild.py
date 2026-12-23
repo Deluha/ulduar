@@ -3,10 +3,11 @@
 Input: a catalog session on the recording role and a writing store. Output: `rebuild`, a `Rebuild`. Private:
 `Archive.rebuild` calls it.
 
-The order matters. Whether an object is still archived compares the `recorded_at` of its registration with that of a
-confirmed deletion of its content, and the database stamps both with its own clock when the row is inserted. So the
-deletion records of the store are restored first, and only then are the registrations of the manifests made again:
-a registration made now is newer than every restored deletion, the same as a put made after a deletion. The
+The order matters. Whether an object is still archived compares the `recorded_at` of its registration with the time of
+a confirmed deletion of its content. A restored deletion keeps the time the lost Archivum recorded it
+(`first_recorded_at`, from the store's record), so it never outranks a registration made after it, and the database
+stamps a registration with its own now. The deletion records of the store are restored first, and only then are the
+registrations of the manifests made again, so no artifact is archived between the two without its deletion. The
 redactions and history-retention actions the store holds are only read: removing recorded history is the ledger
 role's, and `freya.reapply_removals` applies them afterwards.
 """

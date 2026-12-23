@@ -401,9 +401,9 @@ class Archive:
         First the deletion records of `<project>/_records` the Archivum lacks are inserted under their ids and
         `event_at`; only then is every manifest without a registration, whose object exists, registered again
         under its artifact id, retention class and kind (no grace period; its dataset when the Archivum holds
-        that id, else none, counted in `datasets_missing`; no origin, which a manifest never holds). The order
-        matters: whether an object is archived compares the database's `recorded_at` of its registration with a
-        confirmed deletion's, so a deletion restored after a registration would delete it again. The redactions and
+        that id, else none, counted in `datasets_missing`; no origin, which a manifest never holds). A restored
+        deletion counts from the time the lost Archivum recorded it, so it outranks an older registration and no
+        newer one. The redactions and
         history-retention actions found are returned in `removals`, not applied (the recording role cannot; pass
         them to `freya.reapply_removals`). *since* (timezone-aware) limits what is decoded to the months from its
         month on; the whole `_records` and `_manifests` prefixes are still listed.

@@ -88,12 +88,15 @@ _REGISTERED_AFTER = sql.SQL(
     " WHERE r.project_id = %s AND r.scope = %s AND x.checksum = %s AND r.recorded_at > %s)"
 ).format(registration=ARCHIVE_REGISTRATION, artifact=qualified("artifact"))
 _DELETION = qualified("archive_deletion")
+# A deletion's effective time: the database's stamp, or the earlier time a rebuild restored it with (step 3).
 _DELETION_COLUMNS = sql.SQL(
-    "deletion_id, event_at, recorded_at, scope, checksum, size_bytes, stage, intent_id, cause, rule_id, reason"
+    "deletion_id, event_at, least(recorded_at, first_recorded_at), scope, checksum, size_bytes, stage, intent_id,"
+    " cause, rule_id, reason"
 )
 _INSERT_DELETION = sql.SQL(
     "INSERT INTO {} (project_id, deletion_id, event_at, scope, checksum, size_bytes, stage, intent_id, cause,"
-    " rule_id, reason) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING recorded_at"
+    " rule_id, reason, first_recorded_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    " RETURNING recorded_at"
 ).format(_DELETION)
 _REGISTERED_IDS = sql.SQL("SELECT artifact_id FROM {} WHERE project_id = %s AND scope = %s").format(
     ARCHIVE_REGISTRATION
@@ -116,17 +119,18 @@ _SELECT_DATASET_BY_ID = sql.SQL(
 _OPEN_INTENT = sql.SQL(
     "SELECT {columns} FROM {deletion} i WHERE i.project_id = %s AND i.scope = %s AND i.checksum = %s"
     " AND i.stage = 'intent' AND NOT EXISTS (SELECT FROM {deletion} o"
-    " WHERE o.project_id = i.project_id AND o.intent_id = i.deletion_id) ORDER BY i.recorded_at, i.deletion_id LIMIT 1"
+    " WHERE o.project_id = i.project_id AND o.intent_id = i.deletion_id)"
+    " ORDER BY least(i.recorded_at, i.first_recorded_at), i.deletion_id LIMIT 1"
 ).format(columns=_DELETION_COLUMNS, deletion=_DELETION)
 # The open intents of deletions of one cause, in one scope or (a NULL scope) in every scope.
 _OPEN_INTENTS = sql.SQL(
     "SELECT {columns} FROM {deletion} i WHERE i.project_id = %(project_id)s"
     " AND (%(scope)s::text IS NULL OR i.scope = %(scope)s) AND i.stage = 'intent' AND i.cause = %(cause)s"
     " AND NOT EXISTS (SELECT FROM {deletion} o WHERE o.project_id = i.project_id AND o.intent_id = i.deletion_id)"
-    " ORDER BY i.scope, i.checksum, i.recorded_at, i.deletion_id"
+    " ORDER BY i.scope, i.checksum, least(i.recorded_at, i.first_recorded_at), i.deletion_id"
 ).format(columns=_DELETION_COLUMNS, deletion=_DELETION)
 _ALL_DELETIONS = sql.SQL(
-    "SELECT {columns} FROM {deletion} WHERE project_id = %s ORDER BY recorded_at, deletion_id"
+    "SELECT {columns} FROM {deletion} WHERE project_id = %s ORDER BY least(recorded_at, first_recorded_at), deletion_id"
 ).format(columns=_DELETION_COLUMNS, deletion=_DELETION)
 _ALL_REDACTIONS = sql.SQL(
     "SELECT redaction_id, event_at, history, record_id, field, reason FROM {} WHERE project_id = %s"
@@ -157,7 +161,10 @@ def lock_address(tx: Connection, project_id: UUID, scope: str, checksum: bytes) 
 
 
 def is_archived(tx: Connection, project_id: UUID, artifact_id: UUID) -> bool:
-    """True while the artifact is registered and no confirmed deletion of its content was recorded after that."""
+    """True while the artifact is registered and no confirmed deletion of its content was recorded after that.
+
+    A deletion a rebuild restored counts from when the lost Archivum recorded it, not from the restore.
+    """
     row = tx.execute(_IS_ARCHIVED, (project_id, artifact_id)).fetchone()
     return row is not None and bool(row[0])
 
@@ -326,6 +333,7 @@ def _insert_deletion(
         cause,
         rule_id,
         reason,
+        None,  # first_recorded_at: only a restored row has one
     )
     row = tx.execute(_INSERT_DELETION, params).fetchone()
     assert row is not None
@@ -411,6 +419,19 @@ def open_intents_outside(
     return list(found.values())
 
 
+def hold_lock_through_delete(tx: Connection) -> None:
+    """Lift the transaction's two time limits, so its locks last as long as the delete from the store that follows.
+
+    The statement proves the session, and so its advisory lock, is still alive (a dead one raises and nothing is
+    deleted). No server deadline can bound a directory unlink or a retried S3 request, and one that expired during
+    it would free the lock while the client still deletes. The statement and lock timeouts stay.
+    """
+    tx.execute(
+        "SELECT set_config('transaction_timeout', '0', true),"
+        " set_config('idle_in_transaction_session_timeout', '0', true)"
+    )
+
+
 def database_now(tx: Connection) -> datetime:
     """The database's clock, as of the start of the transaction: the time every grace period is measured against."""
     row = tx.execute("SELECT now()").fetchone()
@@ -462,7 +483,10 @@ def maintenance_records(tx: Connection, project: Project) -> list[MaintenanceRec
 
 
 def restore_deletion(tx: Connection, project_id: UUID, record: DeletionRecord) -> None:
-    """Insert a deletion row read from the store under its own id and times (`recorded_at` is the database's now)."""
+    """Insert a deletion row read from the store under its own id and times.
+
+    The database stamps `recorded_at` with its now; the record's own goes to `first_recorded_at`, which counts.
+    """
     params = (
         project_id,
         record.deletion_id,
@@ -475,5 +499,6 @@ def restore_deletion(tx: Connection, project_id: UUID, record: DeletionRecord) -
         record.cause,
         record.rule_id,
         record.reason,
+        record.recorded_at,
     )
     tx.execute(_INSERT_DELETION, params)

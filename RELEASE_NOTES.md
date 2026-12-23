@@ -23,9 +23,15 @@ The cold archive (`ulduar/hodir/README.md`):
 - Freya: schema step 2, `Catalog.transaction` and `ledger_transaction` for other components,
   `redact(redaction_id=…)` and `reapply_removals` after a rebuild; an artifact whose object is still archived
   does not age out of history.
+- Schema step 3: a deletion restored by a rebuild keeps its original time, so it cannot outrank a newer
+  registration; `ensure_partitions` no longer searches the caller's temporary schema first (a recording role could
+  run code as the ledger role).
+- A deletion's lock no longer expires with the call budget while the store delete runs, and an object found missing
+  although a later put registered it is reported, not recorded as a deletion.
 - The optional extra `project-ulduar[s3]` (`boto3>=1.36,<2`).
 
-Upgrade notes: `freya.install` applies step 2 (additive) to an Archivum installed by Phase 1. The archive's
+Upgrade notes: `freya.install` applies steps 2 and 3 (both additive) to an Archivum installed by Phase 1; one
+already at step 2 needs `freya.install` for step 3 before it is used. The archive's
 bucket needs a writer credential without delete rights, a separate deleter credential, and versioning or a
 conditional-write policy (`ulduar/hodir/README.md`).
 

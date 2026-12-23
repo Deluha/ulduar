@@ -217,7 +217,8 @@ A manifest's `kind` must be one of the artifact kinds.
   checksum, scope, stage) and one summary line. `RetentionRun(dry_run, due, outcomes, open_intents)`, the outcomes of
   the open intents ahead of those of the due objects; a
   `DeletionOutcome(scope, checksum, size, deletion_id, stage, cause, detail)` has the stage `confirmed`, `cancelled`,
-  `open` or `skipped` and, but for `confirmed`, says why in `detail`. Either kind of run ends with the record sweep.
+  `open` or `skipped` and says why in `detail` (for `confirmed` it is None, but for the missing object of the
+  deletion protocol's step 3). Either kind of run ends with the record sweep.
 
 ### Reconcile
 
@@ -301,7 +302,8 @@ A manifest's `kind` must be one of the artifact kinds.
   reason, no rule and a `still_due` that is always true, so an intent is committed and written to the store, and
   under the address lock every version of the object and the manifest of every registration of it (live or not,
   however many artifacts share the content) are deleted and `confirmed` is recorded. A registration recorded after the
-  intent (a put of the same content) cancels the purge and the object stays; purge again to remove it.
+  intent (a put of the same content) cancels the purge and the object stays; purge again to remove it. When the
+  object is already missing, the purge is `confirmed` and its detail says such a put had registered it.
 - What it removes: the object, its versions and its manifests. What it leaves: the catalog's entries (artifact,
   registration, lineage; all append-only), which keep naming the removed object (`get` says it is not in the archive,
   and a reconciliation does not report it, because the confirmed deletion explains it). A consumer redacts what they
@@ -321,14 +323,17 @@ A manifest's `kind` must be one of the artifact kinds.
   of another is `UnknownRecordError`, before anything is changed). `since` (timezone-aware) limits what is decoded: the
   whole `_records/` and `_manifests/` prefixes are listed, and only the keys of months from its month on are read
   and decoded (a month is in the key, so no object outside it is opened).
-- Order matters. Whether an object is archived compares the `recorded_at` of a registration with that of a confirmed
-  deletion of its content, and the database stamps both with its own clock when the row is inserted, whatever the
-  record says. So **first** the deletion records of `<project>/_records` the Archivum lacks (by `deletion_id`) are
-  inserted, with their original ids and `event_at`, intents before outcomes in one transaction (an outcome whose
+- Order matters. Whether an object is archived compares the `recorded_at` of a registration with the time of a
+  confirmed deletion of its content. The database stamps `recorded_at` with its own now when a row is inserted, so a
+  restored deletion also carries `first_recorded_at`, the `recorded_at` of the store's record, and counts from the
+  earlier of the two: it outranks a registration made before the original deletion and none made after it, also one
+  already in the Archivum. The original time is the lost Archivum's clock, so this order holds only as far as the two
+  servers' clocks agree. **First** the deletion records of `<project>/_records` the Archivum lacks (by `deletion_id`)
+  are inserted, with their original ids and `event_at`, intents before outcomes in one transaction (an outcome whose
   intent is neither in the Archivum nor read is a `UlduarError`: read from an earlier month); **then** every
   unregistered manifest whose object exists is adopted as `clean_incomplete` adopts it, with no grace period. A
   registration made after the deletions is newer than all of them, as a put made after a deletion is, so content
-  deleted and archived again comes back live; done the other way round, it would be deleted again.
+  deleted and archived again comes back live, and no artifact is archived between the two without its deletion.
 - A record or manifest that does not decode is an `ArchiveFormatError` naming its key; the records are all read
   before any is restored. A manifest whose object is gone is left. Rebuilding again changes nothing.
 - The redactions and history-retention actions found are not applied (the recording role cannot): they come back as
@@ -362,37 +367,49 @@ session's connection (`Catalog.transaction`, the recording role); the credential
    so a put or a longer rule that arrived since the list was read stops the deletion (`skipped`). Commit.
 2. The intent's record is written to the store (`record_key`, written once). A failure raises and nothing is
    deleted; the open intent is resumed by the next run.
-3. **Transaction 2**, under the address lock, held for the object's deletes, the check that no version is left and
-   the outcome row only (the manifests are not deleted under it): an intent another run settled meanwhile is
-   `skipped`. **First** `any_version_left` is asked: when no version of the object remains (an earlier attempt deleted
-   it and failed before it recorded anything) the outcome `confirmed` is inserted whatever else holds, so a half-done
-   deletion is never cancelled while registrations stay live without their object. Otherwise a registration of the
-   object recorded after the intent (the database's clock) means a put relied on it, and a `still_due` that now says
-   no (a rule lengthened since transaction 1, an intent resumed after its cause went away) means the object is not
-   due at the moment of deletion: either way the outcome `cancelled` is inserted and nothing is deleted. Otherwise
-   `delete_every_version` removes the object; when `any_version_left` still finds a version the intent stays open (a
-   `warning`, outcome `open`); else the outcome `confirmed` is inserted. The keys of the manifests of every
-   registration of the address, live or not, are read in this transaction. Commit, then the outcome's record is
-   written to the store (a failure is a `warning`, not an error: the Archivum is the authority, and a later sweep
-   writes the missing records), and then the manifests are deleted, best effort: a failure is a `warning`. A manifest
-   that stays names no object and is harmless until the same content is put again: a rebuild adopts a manifest
-   whose object exists, so it would bring the deleted artifact back. A retried put of that artifact is refused before
-   it stores anything, and `clean_incomplete` deletes the manifest once it is past the grace period. The manifests are
-   deleted after the commit so the lock is held no longer than the object's own delete (D37 asks no more); the
-   keys are those of the registrations known under the lock, so a put that registers the content again afterwards
-   keeps its own manifest.
-   An `ArchiveUnavailable` from the store (an object-locked version, a refused credential, a timeout) or an
-   `ArchivumUnavailable` from the Archivum (a statement, lock or call budget exceeded) rolls transaction 2 back: the
-   intent stays open, the outcome is `open` with the error's message and a `warning` is logged. After an
-   `ArchivumUnavailable` the catalog session is asked `SELECT 1`: when it answers (a statement or lock timeout) the run
-   goes on with the next object; when it does not (a lost connection, as the call budget's transaction timeout
-   leaves) the original error is raised and the run stops, the intent still open for the next run. A run that stops
-   on an error still ends with the record sweep, which fails and is logged when the connection is gone.
+3. **Transaction 2**, under the address lock, held for the object's deletes, the check that no version is left and the
+   outcome row only (the manifests are not deleted under it): an intent another run settled meanwhile is `skipped`.
+   **First** `any_version_left` is asked: when no version of the object remains (an earlier attempt deleted it and
+   failed before it recorded anything) the outcome `confirmed` is inserted, so a half-done deletion does not leave
+   registrations live without their object, with one exception for a registration recorded after the intent. That put
+   found or stored the object, which is missing now. While it is not due (`still_due`), recording `confirmed` would
+   pass a loss off as a proper deletion: the put overrode the deletion, so `cancelled` is inserted with the detail `a
+   put registered the object after the intent, but the object is missing: put it again` and an `error` is logged. The
+   registration stays live: `get` fails, and a verification or a reconciliation reports the object missing until the
+   content is put again. When it is due too (its retention also ran out, or a purge, which is always due) the outcome
+   is `confirmed`, with a detail saying a put had registered the object after the intent, and a `warning`. Otherwise a
+   registration of the object recorded after the intent (the database's clock) means a put relied on it, and a
+   `still_due` that now says no (a rule lengthened since transaction 1, an intent resumed after its cause went away)
+   means the object is not due at the moment of deletion: either way the outcome `cancelled` is inserted and nothing
+   is deleted. Otherwise one statement lifts the transaction's call budget and idle limit
+   (`_archivum.hold_lock_through_delete`: it proves the session, and so the lock, is still alive, and no deadline can
+   bound a directory unlink or a retried S3 request; the statement and lock timeouts stay) and `delete_every_version`
+   removes the object; when `any_version_left` still finds a version the intent stays open (a `warning`, outcome
+   `open`); else the outcome `confirmed` is inserted. The keys of the manifests of every registration of the address,
+   live or not, are read in this transaction. Commit, then the outcome's record is written to the store (a failure is
+   a `warning`, not an error: the Archivum is the authority, and a later sweep writes the missing records), and then
+   the manifests are deleted, best effort: a failure is a `warning`. A manifest that stays names no object and is
+   harmless until the same content is put again: a rebuild adopts a manifest whose object exists, so it would bring
+   the deleted artifact back. A retried put of that artifact is refused before it stores anything, and
+   `clean_incomplete` deletes the manifest once it is past the grace period. The manifests are deleted after the
+   commit so the lock is held no longer than the object's own delete (D37 asks no more); the keys are those of the
+   registrations known under the lock, so a put that registers the content again afterwards keeps its own manifest. An
+   `ArchiveUnavailable` from the store (an object-locked version, a refused credential, a timeout) or an
+   `ArchivumUnavailable` from the Archivum (a statement or lock timeout, or the call budget running out before the
+   delete) rolls transaction 2 back: the intent stays open, the outcome is `open` with the error's message and a
+   `warning` is logged. After an `ArchivumUnavailable` the catalog session is asked `SELECT 1`: when it answers (a
+   statement or lock timeout) the run goes on with the next object; when it does not (a lost connection, as the call
+   budget's transaction timeout leaves; nothing was deleted then, every store call before the delete being under the
+   budget) the original error is raised and the run stops, the intent still open for the next run. A run that stops on
+   an error still ends with the record sweep, which fails and is logged when the connection is gone.
 - A put and a deletion of one object serialise on the address lock. A put that began after transaction 2 took it
   waits, then finds the object gone (the deletion confirmed) and stores it again, or finds it still there (the
-  deletion was cancelled or stayed open). A put whose registration was committed between the two transactions
-  cancels the deletion. Registrations recorded before the intent do not.
-- An open intent is not an error state: the object is still stored and still registered, and `get` still works. The
+  deletion was cancelled or stayed open). If the session dies during the delete, or the store runs a request after the
+  client gave up, a late delete can remove an object a put has just registered: the missing-object rule of step 3
+  reports it if the intent is still open, otherwise only `verify` and `reconcile` do. A put whose registration was
+  committed between the two transactions cancels the deletion. Registrations recorded before the intent do not.
+- An open intent is not an error state: the object is normally still stored and registered, and `get` still works.
+  It lacks its object when a delete succeeded and its outcome was not recorded; the next run confirms it. The
   next `apply_retention` finds the object due again (it is still live) and resumes the same intent (no second
   intent row); transaction 1 does not ask `still_due` for a resumed intent, but transaction 2 always does (after the
   check for a version left), so a rule lengthened or a put registered since the intent cancels it. An intent whose
@@ -401,8 +418,8 @@ session's connection (`Catalog.transaction`, the recording role); the credential
 - Lock order: the address lock is taken first and held to the end of the transaction; under it a deletion inserts
   into `archive_deletion` and calls the store, a put inserts a registration. No path takes two address locks at once
   or the retention lock while holding one (reconcile takes the lock of one address at a time, in its own transaction).
-  The transaction's own limits apply (the call budget, `archivum.call_budget_s`, bounds the whole deletion of one
-  object including its store calls).
+  The transaction's own limits apply up to the delete: the call budget, `archivum.call_budget_s`, bounds the
+  transaction including its store calls, but not the delete of the object's versions and what follows it.
 - A deletion record is the row as stored in `_records/` (see the layout above): an intent's and an outcome's are two
   files, written with `put_bytes_new`, so a repeated write is a no-op.
 
