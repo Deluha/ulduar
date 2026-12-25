@@ -62,8 +62,8 @@ Binding short form; the full form of rule N is section RN of `references/convent
 
 ## Ask first
 
-⚑ A wrong guess corrupts a consumer's vault, history or integration. A request is not confirmation: state the change,
-its cost and an alternative, then ask. Never change without the user's explicit confirmation (workflow ⚑ gates too):
+⚑ A wrong guess corrupts a consumer's vault, history or integration. A request, however exact, is not confirmation: state
+the change, its cost and any alternative, then ask. Without the user's explicit yes, never pass a workflow ⚑ gate or change:
 
 - The Archivum schema; the archive's object layout and checksum definition.
 - Public API and CLI surface: signatures, commands, flags, output layout, exit codes, the configuration format.
