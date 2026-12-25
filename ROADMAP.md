@@ -20,7 +20,7 @@ that follow from them. An amendment that is not one of those decisions is *propo
 its phase's sign-off.
 
 Decided by the owner on 2026-12-25: D43, a new name for the monitoring component and a new component,
-Algalon, whose phase (4b) is *proposed*.
+Algalon, whose phase (4b) is *proposed*; and D44, an optional arrival time on a put, in Phase 3a.
 
 ## Why
 
@@ -159,6 +159,8 @@ confirmed the same day in the review of the pull request that added the personal
   *Amended 2026-11-25 (D41):* in a project that holds no personal data, a high-water mark the consumer
   reports may be stored; for a personal-data class the rule stands unless Phase 10's sign-off decides
   otherwise.
+  *Amended 2026-12-25 (D44):* a put may also carry an arrival time, which the consumer supplies and Ulduar
+  never guesses. *Proposed*: not in a project that holds personal data, unless Phase 7's sign-off allows it.
 - **The personal-data release is v0.2 (D25).** Its name is "v0.2 — Personal data" and its phases are
   7–11, so other plans can cite them. What the release contains beyond the owner decisions stays
   *proposed* until its phases' sign-offs.
@@ -246,13 +248,19 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
   rule 9).
   Recorded as a dated note on D10.
 
-### Owner decision (2026-12-25)
+### Owner decisions (2026-12-25)
 
 - **Algalon exports the history; monitoring gets another name (D43).** The monitoring component of Phase 5
   is no longer called Algalon; its content, decisions and sign-off items stay as they are. Algalon is the
   component that produces Ulduar's recorded history as data another program can read. *Proposed*, until the
   owner confirms them: the name Auriaya for monitoring, and the place and every detail of Algalon's phase
   (Phase 4b). Recorded as dated notes on D1, D16, D31 and D41.
+- **A put may carry an arrival time (D44).** Optional, supplied by the caller or a connector and never
+  guessed: without one, the arrival is unknown. It is built in Phase 3a (*proposed*: before the
+  connectors, because a time not recorded cannot be recovered later). The schema step, the public signatures
+  and the manifest format, if it changes, are shown to the owner and confirmed before code. The dated notes
+  are on D24, H3 and H19; notes on F2–F5 and F27–F31 follow when the details are confirmed. The details in
+  Phase 3a are *proposed*.
 
 ## Status
 
@@ -502,7 +510,7 @@ enforced, that `CopyObject` ignores `If-None-Match` and overwrites, and that a b
 | # | Item | Decision |
 |---|---|---|
 | H1–H2 | Key layout, checksum | `<prefix>/<project>/<scope>/_objects/sha256/<h[0:2]>/<h>`; SHA-256 of the stored bytes, named in the key. Fixed segments start with `_`, which no scope segment can (`NAME_PATTERN`), so v0.2 adds scope levels between `<project>/` and `/_objects` and no v0.1 key moves (D27). |
-| H3 | Object manifest | One JSON file per registration at `<prefix>/<project>/<scope>/_manifests/<yyyy>/<mm>/<artifact_id>.json`: `format` 1, `artifact_id`, `event_at`, `project`, `scope`, `kind`, `checksum`, `size`, `dataset_id`, `retention_class`. No origin, no dataset name or namespace (F18). A rebuild re-registers under the same `artifact_id`. |
+| H3 | Object manifest | One JSON file per registration at `<prefix>/<project>/<scope>/_manifests/<yyyy>/<mm>/<artifact_id>.json`: `format` 1, `artifact_id`, `event_at`, `project`, `scope`, `kind`, `checksum`, `size`, `dataset_id`, `retention_class`. No origin, no dataset name or namespace (F18). A rebuild re-registers under the same `artifact_id`. *Amended 2026-12-25 (D44):* *proposed*: a manifest also carries the arrival time, in a format of its own (Phase 3a). |
 | H4 | Records in the store | Deletion intents and confirmations, purges, incomplete-put removals, history-retention actions and redactions, at `<prefix>/<project>/_records/<yyyy>/<mm>/<record_id>.json`, written once per record id by every Hodir maintenance call; a rebuild re-applies those the Archivum lacks. |
 | H5 | Format version | A write-once marker `<prefix>/ulduar-archive.json` (`{"format": "ulduar-archive", "version": 1}`), checked on every open (`ArchiveFormatError`), and a write-once plain-text `<prefix>/LAYOUT.txt`. |
 | H6 | Known-size put | Hashed first, then written straight to its final key with `If-None-Match: *` and the SHA-256 checksum header; a 412 means the object exists and is relied on. Order: object, manifest, registration (D31). |
@@ -517,7 +525,7 @@ enforced, that `CopyObject` ignores `If-None-Match` and overwrites, and that a b
 | H16 | Purge (D39) | `purge(config, scope, checksum, reason)` under the deleter credential, reasons as redaction's (`personal_data`, `secret`, `recorded_by_mistake`); removes the object, its versions and its manifests; records identifier, checksum, size and reason; catalog entries are untouched. |
 | H17 | Tables | Step 2 (`0002_archive.sql`, additive): `archive_registration`, `archive_retention_rule`, `archive_deletion` (never ages out, never redacted), `archive_check` and `archive_finding` (monthly partitions); row-level security, append-only triggers and grants as step 1. |
 | H18 | Bucket and credentials (D35) | Writer: put, get, list and multipart actions including abort, no delete. Deleter: a separate credential that deletes objects and versions. Overwrites refused by the store through a conditional-write policy or versioning (MinIO: versioning only); object lock recommended; immediate-retrieval classes only; no lifecycle rule may expire or move an object. Directory: files 0444, linked into place, no symbolic link followed, regular files only — the weaker guarantee. |
-| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3a. |
+| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3a. *Amended 2026-12-25 (D44):* a put also accepts an arrival time (Phase 3a). |
 | H20 | Configuration | An optional `[archive]` table: `backend` (`s3` or `directory`), `path`, `bucket`, `prefix`, `region`, `endpoint_url_env`, `proxy_env`, `spool_dir`, `spool_limit_gib` (100), `incomplete_put_grace_hours` (168), `max_deletions_per_run` (100), and `[archive.writer]` / `[archive.deleter]` naming environment variables only. |
 | H21 | Runtime dependency | `boto3>=1.36,<2` as the extra `project-ulduar[s3]`; the directory backend needs none. |
 | H22 | Tests | The pinned MinIO stays; a second server arrives in Phase 3a (amended 2026-12-23). The test services provision a writer user without delete and a deleter user. A wrapper in `tests/` that passes every call to the real backend and raises at a chosen step is allowed under hard rule 9. Put against put and put against deletion run on two connections. |
@@ -553,13 +561,30 @@ The owner confirmed the exact DDL of schema step 4 on 2026-12-23.
 |---|---|
 | 1 | `mimiron` CLI skeleton, configuration loading, console helpers, exit codes, the text and JSON output. |
 | 2 | Commands to install or upgrade the Archivum and to onboard a project. |
-| 3 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`, with the library call behind `archive list`. |
+| 2b | The optional arrival time of an artifact (D44); *proposed*: schema step 5, the catalog's register call and the archive's put calls, the object manifest, the rebuild and the clean-up of incomplete puts; tests with an Archivum and an archive written before the change. |
+| 3 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`, with the library call behind `archive list`; *proposed*: `archive put` takes the arrival time (D44) by a flag, and `list` and `show` print it, or "unknown" (flag and output are still to be shown and confirmed). |
 | 4 | Maintenance commands: rebuild, re-applying removals, declaring and applying retention (archive and history), the clean-up of incomplete puts, and redaction. |
 | 5 | Connector: a directory of files (reports, exports, models). |
 | 6 | Connector: `pg_dump` of a database, read-only, streamed into the archive; the same connector archives a dump of the Archivum itself (D32); a dump is committed only when `pg_dump` exits successfully (D36). |
 | 7 | A second S3-compatible server in the test services, so that more than one implementation is tested. |
 | 8 | `mimiron doctor`: the configuration, the connections and the stores; refuses a writing credential that can delete (D35) and a consumer-database role that can write (D6); checks project isolation (K6) and the `pg_dump` client's version; probes the consumer's own bucket for the capabilities Hodir requires, and refuses one whose lifecycle rules move or expire archived objects (confirmed 2026-12-23). |
 | 9 | Docs and release-notes entry. |
+
+**The arrival time (D44)**, confirmed by the owner on 2026-12-25 as optional and never guessed. The exact DDL,
+signatures, flag and manifest format are shown to the owner and confirmed before row 2b is written.
+*Proposed*:
+
+| Item | *Proposed* |
+|---|---|
+| Meaning | When the file reached the consumer, as the consumer states it. Not when it was made, changed or archived. Ulduar stores the statement and does not check that it is true. |
+| Absent | Stored as unknown, never filled from the clock, a file's modification time or the artifact's identifier. Artifacts recorded before the change stay unknown. |
+| Value | A time with its zone, kept to the millisecond. One without a zone is refused, and so is one later than the database's clock at the put, beyond a small tolerance shown with the signatures. A rebuild does not repeat the clock check. |
+| Schema | Step 5, additive: one nullable column on the artifact table. The oldest library version that may still use an upgraded Archivum is stated in the step's header and shown with the DDL. |
+| Object manifest | Format 2, written only when a time is given; format 1 stays for the rest and is read as before. No stored manifest is rewritten. A rebuild and the clean-up of incomplete puts restore the time. The code of Phases 1 and 2 refuses format 2, and its purge leaves such a manifest behind with a warning if no registration names it, so every job sharing an archive is upgraded before the first such put. An existing archive keeps its write-once `LAYOUT.txt`, which does not list the new field. |
+| A repeated put | Under the same identifier the time counts as content: a different one, or one given only once, is refused. A recorded time is never changed or filled in later. A wrong time is corrected by a new put under a new identifier; the wrong record stays, and nothing marks it as wrong. |
+| Connectors | A connector passes a time only from a source the consumer declares; otherwise the arrival is unknown. The `pg_dump` connector never passes one. A file's modification time or a Drive timestamp is not such a source: neither proves when the file arrived. |
+| Retention | The time itself changes nothing: an object's age still counts from its registration (H31). A put that corrects a time is a new registration, so it restarts the object's age and counts as the newest of its dataset: with a rule that keeps the newest N, it can push a newer delivery out of that protection. How a wrong time is corrected is therefore settled with the signatures. |
+| Personal data | v0.1 holds none (D14), so Phase 3a has nothing to check. Phase 7 builds the refusal for a project that holds personal data, unless its sign-off allows the time (D24). The time is not redactable. The manifest's copy goes with the object; the catalog's copy stays after a purge and leaves only when the artifact's record ages out by a declared history rule. |
 
 ### Phase 3b — Mimiron: Drive and the GitHub Action
 
@@ -588,7 +613,8 @@ The owner confirmed the exact DDL of schema step 4 on 2026-12-23.
 
 Still shown to the owner at the start of each phase, before code: the exact command names, samples of the
 text and JSON output, the public signatures, the configuration keys the connectors add, the second test
-server and its image, and the Drive client's name and version range. Open questions, also settled then:
+server and its image, the Drive client's name and version range, and the details of the arrival time (D44),
+which the owner confirms before code. Open questions, also settled then:
 
 - Whether `mimiron doctor`, and later `mimiron run` and `mimiron observe`, are exceptions to M1's groups.
 - Where a dump's row counts (M3, M4) and a deletion at the source (M6) are recorded: neither the manifest nor
@@ -628,7 +654,8 @@ is recorded unless the consumer asks for it (D40).
 
 ### Phase 4b — Algalon
 
-Everything in this phase is *proposed*. It is a phase of its own; Phase 4 keeps its number.
+Everything in this phase is *proposed*, except what is marked confirmed. It is a phase of its own; Phase 4
+keeps its number.
 
 Algalon writes one project's recorded history into a self-contained, versioned folder that a program can
 read offline, without Ulduar, PostgreSQL or a credential. It is a generic export: it knows no consumer and
@@ -652,7 +679,7 @@ What the records can give, checked against the code of Phases 1 and 2 on 2026-12
 | Deliveries: identity, dataset, origin, size, checksum | Recorded. The origin is optional text and the only place a file's name can be; it may be absent or redacted. A rebuild from the archive loses every origin, and the dataset unless the Archivum still holds it. | List calls |
 | Content | Readable and verified while it is archived; an object in a cold storage class cannot be read at once. | A read-only way to open the archive; deleted content cannot be exported |
 | When it was archived | The registration's time, from the database clock. For a record that a rebuild or the clean-up of incomplete puts registered, it is the time of that repair, and nothing marks the record. | A mark needs a schema change |
-| When it arrived | Not recorded. The time inside an artifact's identifier is the start of the put or a time the caller chose, and the two cannot be told apart, so its meaning is "unknown". | A schema change; a time not recorded now cannot be recovered later |
+| When it arrived | Not recorded yet. The time inside an artifact's identifier is the start of the put or a time the caller chose, and the two cannot be told apart, so its meaning is "unknown". | Phase 3a records it when it is supplied (D44); for everything else it stays unknown |
 | Repeated deliveries | Each put is its own record; the content is stored once per scope. A put repeated under the same identifier is one delivery. | List calls |
 | Lineage | What the consumer recorded. A rebuild from the archive alone loses it. | List calls |
 | Runs and their outcome | Not recorded. | Phase 4 |
@@ -669,13 +696,13 @@ format version follows as soon as runs exist; or after v0.1.0, which delays noth
 the history waiting.
 
 Sign-off, each with its proposal. A schema change confirmed here gets a commit of its own before the first row
-above; the arrival time, if confirmed, lands with or before Phase 3a:
+above:
 
 | Item | *Proposed* |
 |---|---|
 | Command | `mimiron history export`; its flags are shown at the sign-off. |
 | Format | Its files, layout and versioning policy are shown at the sign-off, with a sample. |
-| Arrival time: may a put carry one, supplied by the caller or a connector? | Yes, optional and never guessed. It changes the Archivum schema and the public API, and the object manifest too if a rebuild is to keep it. D24 allows only times of Ulduar's own events, so it needs a dated note there. To be decided before Phase 3a builds the connectors: a time not recorded is lost. |
+| Arrival time: may a put carry one, supplied by the caller or a connector? | Confirmed 2026-12-25 (D44): optional and never guessed; built in Phase 3a, where its details are. |
 | Repaired records | A record registered by a rebuild or a clean-up is marked as such (schema change). |
 | Refused files | Counted as a measurement of the run (Phase 4), not named. |
 | Periods of recording | Stated only from recorded evidence, otherwise "unknown": "nothing arrived" is never claimed for a time when nobody may have been recording. |
@@ -747,7 +774,7 @@ copies separable where the consumer declares a tenant, every copy under a declar
 deletion recorded. An operations platform is the first such consumer, not the design target. v0.1 stays
 as approved, with no personal data (D14).
 
-Everything in this section that does not restate an owner decision (D15–D42) is *proposed*: the starting
+Everything in this section that does not restate an owner decision (D15–D44) is *proposed*: the starting
 position, to be confirmed by the owner in the review of the pull request that added this section or at a
 phase's sign-off. A confirmed item loses its *proposed* mark and is recorded, dated; a confirmed scope
 rule takes a D number and moves to the permanent section. A merge alone confirms none of them. No v0.2
@@ -758,8 +785,9 @@ code is built yet.
 They restate the consumers' constraints, which are decided (D23). What a rule adds beyond them is marked
 *proposed* and is confirmed by the owner at the phase sign-off that names it. D1–D13 bind this release,
 D13 with its note of 2026-11-23 (D20); where the reading of another rule is open (D6 in Phase 7, D2 in
-Phase 11), that phase's sign-off says so. D27–D42 bind it too: the incomplete-put rule (D38) and a
-purge (D39) are recorded deletions beside the declared retention of P5 and P6.
+Phase 11), that phase's sign-off says so. D27–D44 bind it too, as far as they are confirmed: the
+incomplete-put rule (D38) and a purge (D39) are recorded deletions beside the declared retention of P5 and
+P6; D44's limit for personal data is *proposed*.
 
 - **Ciphertext only (P1).** A dump is encrypted on the database host before it leaves (in the consumers'
   plans, with one recipient key per database). Ulduar handles ciphertext only for dumps: it receives,
@@ -837,7 +865,8 @@ how an opaque tenant identifier is handled if the consumer's counsel treats it a
 Ulduar catalogs or ignores the small integrity records an application writes to the export location a
 realm offers in its backup project, for example an audit chain head (*proposed*: catalogs them by
 identifier, size and the checksum the application supplies, never reading them); where the Archivum's own
-dump (D32) is stored when the archive is per realm (D19).
+dump (D32) is stored when the archive is per realm (D19); whether a project that holds personal data may
+store an arrival time (D44, D24).
 
 ### Phase 8 — Ciphertext and separation
 
