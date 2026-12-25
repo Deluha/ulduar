@@ -96,7 +96,7 @@ criteria and never the author's reasoning.
 rules → findings the orchestrator accepts go back to `implementer` as a new brief (or are fixed
 directly under the small-edit threshold) → the orchestrator reads the final diff, runs the verify and
 signs off. A writer or reader that hits ambiguity or a ⚑ gate stops and reports; it never decides.
-Unattended runs record the assumption in the reply.
+Unattended runs follow CLAUDE.md principle 1; assumptions and undone ⚑ items go in the reply.
 
 ## Implementation Decision format
 

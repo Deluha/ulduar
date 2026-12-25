@@ -17,7 +17,7 @@ authoritative file. Planned scope: `ROADMAP.md`. `references/` paths are under `
 
 1. **Flag uncertainties — ask, don't assume.** If intent, a design choice or a consumer-facing behaviour is unclear,
    ask before writing code. A request that conflicts with an established repository pattern is flagged, never
-   silently followed. Unattended: take the most reasonable reading and record the assumption in the reply.
+   silently followed. Unattended: take the most reasonable reading, leave unconfirmed ⚑ items undone; report both.
 2. **The orchestrator designs and signs off; the writer implements; the reader reads; the reviewer reviews.** Repo
    edits → `implementer`, except a small edit, which the orchestrator makes itself: one file, ≤ ~20 changed lines,
    no ⚑ item, no new logic. Reads spanning more than three files → `reader`; diff review → `reviewer`. Roles,
