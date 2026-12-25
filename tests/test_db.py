@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from tests.conftest import Archivum
+from tests.conftest import Archivum, count
 from ulduar import _db
 from ulduar.config import ArchivumSettings
 from ulduar.errors import (
@@ -180,6 +180,60 @@ def test_unsupported_server_version_is_refused_and_the_connection_closed(
     monkeypatch.setattr(_db, "SUPPORTED_SERVER_MAJOR", 19)
     with pytest.raises(SchemaVersionError, match="PostgreSQL 18 is not supported.*needs PostgreSQL 19"):
         _db.open_connection(config.archivum.dsn_env, config.archivum)
+
+
+@pytest.mark.parametrize(
+    ("environ", "dsn_options", "default_of"),
+    [
+        pytest.param("LATIN1", {}, None, id="environment LATIN1"),
+        pytest.param("SQL_ASCII", {}, None, id="environment SQL_ASCII"),
+        pytest.param(None, {"client_encoding": "LATIN1"}, None, id="dsn client_encoding"),
+        pytest.param(None, {"options": "-c client_encoding=LATIN1"}, None, id="dsn options"),
+        pytest.param(None, {}, "ROLE", id="role default"),
+        pytest.param(None, {}, "DATABASE", id="database default"),
+    ],
+)
+def test_the_connection_is_utf8_whatever_asks_for_another_encoding(
+    archivum: Archivum,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    environ: str | None,
+    dsn_options: dict[str, str],
+    default_of: str | None,
+) -> None:
+    config = archivum.config(tmp_path)
+    env = config.archivum.dsn_env
+    if default_of:
+        name = archivum.recorders[-1].role if default_of == "ROLE" else archivum.database
+        with archivum.superuser() as su:
+            su.execute(
+                psycopg.sql.SQL("ALTER {} {} SET client_encoding = 'LATIN1'").format(
+                    psycopg.sql.SQL(default_of), psycopg.sql.Identifier(name)
+                )
+            )
+    monkeypatch.setenv(env, make_conninfo(_db.read_dsn(env), **dsn_options))
+    if environ:
+        monkeypatch.setenv("PGCLIENTENCODING", environ)
+    with _db.open_connection(env, config.archivum) as conn:
+        assert conn.info.parameter_status("client_encoding") == "UTF8"
+        assert conn.execute("SELECT %s::text", ("名",)).fetchone() == ("名",)
+
+
+@pytest.mark.parametrize("encoding", ["LATIN1", "SQL_ASCII"])
+def test_a_database_that_is_not_utf8_is_refused_and_the_connection_closed(
+    archivum: Archivum, tmp_path: Path, encoding: str
+) -> None:
+    archivum.recreate_database(encoding)
+    config = archivum.config(tmp_path)
+    expected = f"Database encoding {encoding} is not supported.*ENCODING 'UTF8'"
+    # `caught` keeps the refused connection referenced, so only an explicit close ends its session.
+    with pytest.raises(SchemaVersionError, match=expected) as caught:
+        _db.open_connection(config.archivum.dsn_env, config.archivum)
+    deadline = time.monotonic() + 5  # a closed session's backend exits a moment after the client
+    query = "SELECT count(*) FROM pg_stat_activity WHERE datname = %s AND application_name = %s"
+    while count(archivum, query, archivum.database, _db.APPLICATION_NAME):
+        assert time.monotonic() < deadline, f"a session is left after: {caught.value}"
+        time.sleep(0.05)
 
 
 def test_transaction_sets_only_transaction_scoped_limits(archivum: Archivum, tmp_path: Path) -> None:

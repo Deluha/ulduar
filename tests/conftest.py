@@ -258,6 +258,7 @@ class Archivum:
 
     `config` writes an `ulduar.toml` naming the environment variables that hold the DSNs and returns
     the loaded `Config`; `new_recorder` makes a login role that belongs to no project until onboarded;
+    `recreate_database` replaces the empty database with one of another encoding;
     `superuser` opens an autocommit connection to the database for a test that must tamper or inspect.
     """
 
@@ -298,6 +299,16 @@ class Archivum:
                         sql.Identifier(RECORDER_GROUP), sql.Identifier(self.ledger_role)
                     )
                 )
+
+    def recreate_database(self, encoding: str) -> None:
+        """Replace the empty database with one of *encoding*, under the same name and owner."""
+        with psycopg.connect(self._admin_dsn, autocommit=True) as admin:
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(self.database)))
+            admin.execute(
+                sql.SQL(
+                    "CREATE DATABASE {} OWNER {} TEMPLATE template0 ENCODING {} LOCALE_PROVIDER libc LOCALE 'C'"
+                ).format(sql.Identifier(self.database), sql.Identifier(self.ledger_role), sql.Literal(encoding))
+            )
 
     def new_recorder(self) -> Recorder:
         """A recording login role that is a member of nothing until the library onboards it."""

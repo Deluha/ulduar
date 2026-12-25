@@ -56,7 +56,8 @@ conditional-write policy (`ulduar/hodir/README.md`).
 The catalog and lineage, and the Archivum they live in (`ulduar/README.md`, `ulduar/freya/README.md`):
 
 - Configuration: one TOML file (`ulduar.toml`) read by `ulduar.config`.
-- Connection contract: PostgreSQL 18 only, TLS verification for a non-loopback host, time limits on every call.
+- Connection contract: PostgreSQL 18 only, a UTF-8 database and connection, TLS verification for a non-loopback
+  host, time limits on every call.
 - Public exceptions for configuration, connection, schema-version and ledger failures.
 - Schema ledger: `freya.install` and `schema_status`; step 1 creates roles, tables, functions, partitions,
   row-level security and grants.

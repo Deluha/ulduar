@@ -311,6 +311,16 @@ def test_opening_without_an_archive_section_is_a_configuration_error(archivum: A
 # --- put_file ---
 
 
+def test_a_non_latin_origin_is_recorded_whatever_the_environments_client_encoding(
+    config: Config, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PGCLIENTENCODING", "LATIN1")
+    with open_archive(config) as session, open_catalog(config) as catalog:
+        stored = session.put_file(source, "report", origin="名.csv")
+        assert stored.origin == "名.csv"
+        assert catalog.get_artifact(stored.artifact_id) == stored
+
+
 def test_a_file_is_stored_manifested_registered_and_returned(config: Config, archivum: Archivum, source: Path) -> None:
     record_id = _ids.uuid7(ms_ago(100))  # a month the Archivum has no partition for yet
     with open_archive(config) as session, open_catalog(config) as catalog:
