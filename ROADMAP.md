@@ -19,6 +19,9 @@ reviews that followed it: decisions D27–D41, D42 on a question they left open,
 that follow from them. An amendment that is not one of those decisions is *proposed* and is confirmed at
 its phase's sign-off.
 
+Decided by the owner on 2026-12-25: D43, the name Auriaya for the monitoring component and a new component,
+Algalon, the history export, in Phase 4b; and D44, an optional arrival time on a put, in Phase 3a.
+
 ## Why
 
 The gaps of a typical data project, as surveyed on 2026-11-22:
@@ -40,7 +43,8 @@ Named after the keepers and watchers of Ulduar, the titan vault.
 | **Freya** | Keeper of life, tender of the Conservatory | Catalog: registry of projects, datasets and artifacts, and the lineage between them. Its database is **the Archivum**. |
 | **Hodir** | Keeper of winter | Cold archive: immutable, content-addressed storage of raw files, database dumps, reports and models; retention; integrity and restore verification. |
 | **Thorim** | Keeper of storms, master of the Arena | Run ledger: every run with its status, timings, row counts and check results, linked to what it read and wrote. |
-| **Algalon** | The Observer, who judges whether a world still stands | Monitoring: judges freshness, missed runs, volume drift, backup age and archive integrity from what the other three recorded; reports a verdict and raises alerts. |
+| **Algalon** | The Observer, who records what happened and judges nothing | History export: writes a project's recorded history as a self-contained folder that another program can read (D43; details *proposed*). |
+| **Auriaya** | The watcher who patrols the halls of Ulduar with her sentries (D43) | Monitoring: judges freshness, missed runs, volume drift, backup age and archive integrity from what the other three recorded; reports a verdict and raises alerts. |
 | **Mimiron** | The tinkerer | The `mimiron` CLI, the connectors (a directory, `pg_dump`, Google Drive) and the GitHub Action a consumer's workflow calls. |
 
 ## Owner decisions and scope rules
@@ -53,6 +57,7 @@ rewording.
 
 - **Vault and observatory (D1).** All five components are in v0.1, built in phases: catalog and archive
   first, then tooling, run ledger and monitoring.
+  *Amended 2026-12-25 (D43):* a sixth component, the history export, is planned in v0.1 (Phase 4b).
 - **Library and CLI first (D2).** A Python package and a CLI that run inside each consumer's existing
   GitHub Actions. Nothing to host or keep online in v0.1. A read-only web view and an HTTP API come in
   a later release.
@@ -109,6 +114,7 @@ confirmed the same day in the review of the pull request that added the personal
   catalogs dumps and reports; Hodir archives database dumps and collected logs with integrity
   verification; Algalon judges backup age, missed schedules and overdue restore drills, shown in the
   consumer's own console.
+  *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya.
 - **A personal-data release (D17).** That use includes dumps of applications that hold personal data.
   Before any such data is archived, Ulduar needs required client-side encryption, per-tenant separation,
   declared retention, and recorded deletion and erasure. This release is added to the roadmap for them,
@@ -151,6 +157,8 @@ confirmed the same day in the review of the pull request that added the personal
   *Amended 2026-11-25 (D41):* in a project that holds no personal data, a high-water mark the consumer
   reports may be stored; for a personal-data class the rule stands unless Phase 10's sign-off decides
   otherwise.
+  *Amended 2026-12-25 (D44):* a put may also carry an arrival time, which the consumer supplies and Ulduar
+  never guesses. *Proposed*: not in a project that holds personal data, unless Phase 7's sign-off allows it.
 - **The personal-data release is v0.2 (D25).** Its name is "v0.2 — Personal data" and its phases are
   7–11, so other plans can cite them. What the release contains beyond the owner decisions stays
   *proposed* until its phases' sign-offs.
@@ -184,6 +192,7 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
 - **The two stores are reconciled (D31).** A put has a fixed write order, so that an interrupted put
   leaves at worst an object without a catalog entry, never an entry without an object. Ulduar can list
   both kinds of disagreement between the archive store and the Archivum, and Algalon judges the result.
+  *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya.
 - **The archive outlives the Archivum (D32).** Every archived object is stored with a small object
   manifest beside it, from which its catalog entry can be rebuilt; Ulduar archives a dump of the Archivum
   itself. An object manifest carries nothing the catalog may not carry (D23, D24).
@@ -227,12 +236,30 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
   changed for a declared number of runs. D24 stands for a personal-data class unless Phase 10's
   sign-off decides otherwise; a project without personal data may store the reported mark. Recorded as
   a dated note on D24.
+  *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya.
 - **A third-party service is tested against a local simulated server (D42).** A service outside Ulduar's
   two stores that has no local real server — Google Drive, the GitHub interface — is tested against a
   simulated server on the local machine, built from recorded real responses. This is the one exception to
   D10; it never covers PostgreSQL or the archive store, and no test connects to the real service (hard
   rule 9).
   Recorded as a dated note on D10.
+
+### Owner decisions (2026-12-25)
+
+- **Algalon exports the history; monitoring gets another name (D43).** The monitoring component of Phase 5
+  is no longer called Algalon; its content, decisions and sign-off items stay as they are. Algalon is the
+  component that produces Ulduar's recorded history as data another program can read. Confirmed by the
+  owner on 2026-12-25: monitoring is named Auriaya; the history export is Phase 4b, after Phase 4 and
+  before Phase 5, so in v0.1; its command is `mimiron history export`, and it writes a self-contained,
+  versioned folder. Samples of the folder and the command's flags are still shown to the owner and
+  confirmed before it is built. Every other detail of Phase 4b is *proposed*. Recorded as dated notes on
+  D1, D16, D31 and D41.
+- **A put may carry an arrival time (D44).** Optional, supplied by the caller or a connector and never
+  guessed: without one, the arrival is unknown. It is built in Phase 3a (*proposed*: before the
+  connectors, because a time not recorded cannot be recovered later). The schema step, the public signatures
+  and the manifest format, if it changes, are shown to the owner and confirmed before code. The dated notes
+  are on D24, H3 and H19; notes on F2–F5 and F27–F31 follow when the details are confirmed. The details in
+  Phase 3a are *proposed*.
 
 ## Status
 
@@ -245,7 +272,8 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
 | 3a — Mimiron: the CLI and the first connectors | v0.1 | Not started | |
 | 3b — Mimiron: Drive and the GitHub Action | v0.1 | Not started | |
 | 4 — Thorim | v0.1 | Not started | |
-| 5 — Algalon | v0.1 | Not started | |
+| 4b — Algalon | v0.1 | Not started | |
+| 5 — Auriaya | v0.1 | Not started | |
 | 6 — First adoption and release | v0.1 | Not started | |
 | 7 — Scopes and the catalog | v0.2 | Not started | |
 | 8 — Ciphertext and separation | v0.2 | Not started | |
@@ -313,9 +341,12 @@ Sign-off:
   Algalon's default thresholds and any relaxation of a check; runtime dependencies; supported
   PostgreSQL versions; connecting anything to a system other than the local test services; the
   guidance machinery and CI.
+  *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya.
 - Package name and layout. *Proposed*: distribution `project-ulduar`, import package `ulduar`, one
   module per component (`freya`, `hodir`, `thorim`, `algalon`), `mimiron` the only CLI entry, dev
   tooling in `dev_tools/`; Python 3.11 or newer.
+  *Amended 2026-12-25 (D43):* monitoring is now called Auriaya (*proposed*: module `auriaya`); `algalon` is
+  then the history export's module (*proposed*).
 - Which conventions apply. *Proposed*: icon status helpers for CLI output only, `logging` in library
   code, strict gating mypy, actions pinned by commit SHA, no `#%%` markers.
 - How development sessions get PostgreSQL 18 and an object store. *Proposed*: the official `postgres:18`
@@ -329,7 +360,7 @@ confirmed MinIO image proved unavailable):
 | # | Item | Decision |
 |---|---|---|
 | S1 | Hard rules and ask-first list | Eleven hard rules: generic core; one canonical helper; safe SQL; no unasked files; the vault is immutable; read-only towards consumers; own schema through the ledger; docs move with the code; real services in tests; one module per component with a flow-only `mimiron` entry; no secrets stored or logged. The four operating principles. Ask-first as proposed above plus the licence and the scope rules of this file, as shown at sign-off; the guidance machinery and CI path-gated by `permissions.ask`. Text: `CLAUDE.md`. |
-| S2 | Package and layout | Distribution `project-ulduar`, import package `ulduar`, flat at the repository root; one module per component (`freya`, `hodir`, `thorim`, `algalon`); `mimiron` the only CLI entry; dev tooling in `dev_tools/`, not shipped; verify command `python dev_tools/verify.py`; Python 3.11 or newer. |
+| S2 | Package and layout | Distribution `project-ulduar`, import package `ulduar`, flat at the repository root; one module per component (`freya`, `hodir`, `thorim`, `algalon`); `mimiron` the only CLI entry; dev tooling in `dev_tools/`, not shipped; verify command `python dev_tools/verify.py`; Python 3.11 or newer. *Amended 2026-12-25 (D43):* monitoring is now called Auriaya (*proposed*: module `auriaya`); `algalon` is then the history export's module (*proposed*). |
 | S3 | Conventions | Icon status helpers for CLI output only, `logging` in library code, strict gating mypy, actions pinned by commit SHA, no `#%%` markers; with them: codenames, the single `CI gate` check, gitleaks, pre-commit, the path-rule and eval mechanisms, the `settings.json` shape and agent tiers. |
 | S4 | Licence | MIT, unchanged. |
 | S5 | Local test services | PostgreSQL: the official `postgres:18` image. Object store: `pgsty/minio:RELEASE.2026-08-04T00-00-00Z`, a community MinIO build, pinned — the official `minio/minio` image is no longer on Docker Hub and quay.io is unreachable from cloud sessions. Both started by `python dev_tools/services.py start` (from the cloud session-start hook, locally and in CI) and as compose services in the dev container. No fallback: a service that cannot start fails its tests. |
@@ -477,14 +508,14 @@ enforced, that `CopyObject` ignores `If-None-Match` and overwrites, and that a b
 | # | Item | Decision |
 |---|---|---|
 | H1–H2 | Key layout, checksum | `<prefix>/<project>/<scope>/_objects/sha256/<h[0:2]>/<h>`; SHA-256 of the stored bytes, named in the key. Fixed segments start with `_`, which no scope segment can (`NAME_PATTERN`), so v0.2 adds scope levels between `<project>/` and `/_objects` and no v0.1 key moves (D27). |
-| H3 | Object manifest | One JSON file per registration at `<prefix>/<project>/<scope>/_manifests/<yyyy>/<mm>/<artifact_id>.json`: `format` 1, `artifact_id`, `event_at`, `project`, `scope`, `kind`, `checksum`, `size`, `dataset_id`, `retention_class`. No origin, no dataset name or namespace (F18). A rebuild re-registers under the same `artifact_id`. |
+| H3 | Object manifest | One JSON file per registration at `<prefix>/<project>/<scope>/_manifests/<yyyy>/<mm>/<artifact_id>.json`: `format` 1, `artifact_id`, `event_at`, `project`, `scope`, `kind`, `checksum`, `size`, `dataset_id`, `retention_class`. No origin, no dataset name or namespace (F18). A rebuild re-registers under the same `artifact_id`. *Amended 2026-12-25 (D44):* *proposed*: a manifest also carries the arrival time, in a format of its own (Phase 3a). |
 | H4 | Records in the store | Deletion intents and confirmations, purges, incomplete-put removals, history-retention actions and redactions, at `<prefix>/<project>/_records/<yyyy>/<mm>/<record_id>.json`, written once per record id by every Hodir maintenance call; a rebuild re-applies those the Archivum lacks. |
 | H5 | Format version | A write-once marker `<prefix>/ulduar-archive.json` (`{"format": "ulduar-archive", "version": 1}`), checked on every open (`ArchiveFormatError`), and a write-once plain-text `<prefix>/LAYOUT.txt`. |
 | H6 | Known-size put | Hashed first, then written straight to its final key with `If-None-Match: *` and the SHA-256 checksum header; a 412 means the object exists and is relied on. Order: object, manifest, registration (D31). |
 | H7 | Stream put (D36) | Spooled to a local file while hashing, up to `spool_limit_gib`, then stored as H6 once `commit()` is called; leaving without it deletes the spool and stores nothing. No temporary object in the store and no copy. |
 | H8 | Large objects | A single PUT below 64 MiB; above, a multipart upload with a SHA-256 per part and a conditional complete; part size 64 MiB or `size / 10 000` rounded up to a MiB; largest object 5 TiB. A failed upload is aborted; reconcile aborts unfinished uploads older than the grace period. |
 | H9 | Get | To a file: a partial file beside the destination, verified, synced, renamed; an existing destination is refused. To a stream: `IntegrityError` at the end on a mismatch. |
-| H10 | Verify | Re-reads every byte and compares SHA-256 itself; full, or `sample=N` — the N objects whose last passing check is oldest, never-checked first. The rotation period is an Algalon expectation (Phase 5). A storage class that cannot be read at once is a finding. |
+| H10 | Verify | Re-reads every byte and compares SHA-256 itself; full, or `sample=N` — the N objects whose last passing check is oldest, never-checked first. The rotation period is an Algalon expectation (Phase 5). A storage class that cannot be read at once is a finding. *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya. |
 | H11 | Reconcile, incomplete puts (D31, D38) | Reconcile lists objects without an entry, registered entries without an object (unless a confirmed deletion explains it) and unfinished uploads, ignoring anything younger than the grace period. `clean_incomplete(dry_run=True)` (deleter credential) adopts an orphan with a manifest and removes, with a record, one without. Grace period: 7 days by default, at least 1 day. |
 | H12–H13 | Retention classes | No class keeps for a limited time unless declared. A put names its class, fixed at archive time; the keep period is the latest rule recorded in the Archivum, declared by the ledger role. An object is deletable only when every registration of it has expired under its own class; a class without a rule keeps for ever. |
 | H14 | Safeguards | `keep_newest` defaults to 1 (the newest copy of a dataset is never deleted by age alone); `max_deletions_per_run` defaults to 100 unless a flag is given; a shortening rule needs `confirm_shortening=True`, recorded in the rule (a rule that keeps for ever never shortens, whatever its `keep_newest`; confirmed 2026-12-23); apply is a dry run by default. |
@@ -492,11 +523,11 @@ enforced, that `CopyObject` ignores `If-None-Match` and overwrites, and that a b
 | H16 | Purge (D39) | `purge(config, scope, checksum, reason)` under the deleter credential, reasons as redaction's (`personal_data`, `secret`, `recorded_by_mistake`); removes the object, its versions and its manifests; records identifier, checksum, size and reason; catalog entries are untouched. |
 | H17 | Tables | Step 2 (`0002_archive.sql`, additive): `archive_registration`, `archive_retention_rule`, `archive_deletion` (never ages out, never redacted), `archive_check` and `archive_finding` (monthly partitions); row-level security, append-only triggers and grants as step 1. |
 | H18 | Bucket and credentials (D35) | Writer: put, get, list and multipart actions including abort, no delete. Deleter: a separate credential that deletes objects and versions. Overwrites refused by the store through a conditional-write policy or versioning (MinIO: versioning only); object lock recommended; immediate-retrieval classes only; no lifecycle rule may expire or move an object. Directory: files 0444, linked into place, no symbolic link followed, regular files only — the weaker guarantee. |
-| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3a. |
+| H19 | Public surface | The `ulduar.hodir` facade: `open_archive(config)` with `put_file`, `put_stream`, `get`, `get_stream`, `verify`, `reconcile`, `rebuild`; `declare_retention`, `apply_retention`, `clean_incomplete`, `purge`. Exceptions `ArchiveUnavailable`, `IntegrityError`, `ArchiveFormatError`. A put raises on failure (D33). The storage interface stays private until Phase 3a. *Amended 2026-12-25 (D44):* a put also accepts an arrival time (Phase 3a). |
 | H20 | Configuration | An optional `[archive]` table: `backend` (`s3` or `directory`), `path`, `bucket`, `prefix`, `region`, `endpoint_url_env`, `proxy_env`, `spool_dir`, `spool_limit_gib` (100), `incomplete_put_grace_hours` (168), `max_deletions_per_run` (100), and `[archive.writer]` / `[archive.deleter]` naming environment variables only. |
 | H21 | Runtime dependency | `boto3>=1.36,<2` as the extra `project-ulduar[s3]`; the directory backend needs none. |
 | H22 | Tests | The pinned MinIO stays; a second server arrives in Phase 3a (amended 2026-12-23). The test services provision a writer user without delete and a deleter user. A wrapper in `tests/` that passes every call to the real backend and raises at a chosen step is allowed under hard rule 9. Put against put and put against deletion run on two connections. |
-| H23 | Freya's component hook | `Catalog.transaction(what)` (public): one transaction on the session's connection with the time limits, error translation and partition retry; Hodir registers the artifact through `register_artifact`, then writes its registration under the address lock in it. Thorim and Algalon reuse it (F26 holds: one connection per job). |
+| H23 | Freya's component hook | `Catalog.transaction(what)` (public): one transaction on the session's connection with the time limits, error translation and partition retry; Hodir registers the artifact through `register_artifact`, then writes its registration under the address lock in it. Thorim and Algalon reuse it (F26 holds: one connection per job). *Amended 2026-12-25 (D43):* the monitoring component named here is now called Auriaya. |
 | H24–H27 | Phase 1 knock-ons | `freya.redact` takes an optional `record_id`; an artifact whose object is still archived does not age out of history; step 2 replaces `ensure_partitions` and `drop_empty_partitions` to cover the two new partitioned tables, and both join `HISTORIES`; the dev container provisions the same writer and deleter users. |
 | H28 | Rebuild in two steps | `Archive.rebuild` (recording role) re-registers artifacts from manifests and restores deletion records, and lists the redaction and history-retention records of the store; `freya.reapply_removals(config, records)` (ledger role) applies those the Archivum lacks under their original ids — one connection at a time. |
 | H29 | Surface confirmed after the phase review | `freya.redact(..., redaction_id=)` (H24's keyword, renamed: `record_id` names the redacted record); `Catalog.transaction(what, work, *, event_ats=())` takes a callable so it can retry on a missing partition; `freya.ledger_transaction`, the ledger-role counterpart; `ulduar.freya` exports `Connection`, `RetentionAction`, `ReapplyResult`; the `ulduar.hodir` facade exports its result records (`Reconciliation`, `Rebuild`, `OpenIntent`, `Adoption`, `Orphan`, `CleanupRun`, `UnfinishedUpload` among them); `[archive.writer]` / `[archive.deleter]` hold `access_key_env`, `secret_key_env` and an optional `session_token_env`; step 2 grants the recording group SELECT on `redaction` and `history_retention_action` (its own project's rows) and EXECUTE on `artifact_is_archived`, for the record sweep of H4. |
@@ -528,13 +559,30 @@ The owner confirmed the exact DDL of schema step 4 on 2026-12-23.
 |---|---|
 | 1 | `mimiron` CLI skeleton, configuration loading, console helpers, exit codes, the text and JSON output. |
 | 2 | Commands to install or upgrade the Archivum and to onboard a project. |
-| 3 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`, with the library call behind `archive list`. |
+| 2b | The optional arrival time of an artifact (D44); *proposed*: schema step 5, the catalog's register call and the archive's put calls, the object manifest, the rebuild and the clean-up of incomplete puts; tests with an Archivum and an archive written before the change. |
+| 3 | `mimiron archive put / get / list / verify / reconcile / purge` and `mimiron catalog show / lineage`, with the library call behind `archive list`; *proposed*: `archive put` takes the arrival time (D44) by a flag, and `list` and `show` print it, or "unknown" (flag and output are still to be shown and confirmed). |
 | 4 | Maintenance commands: rebuild, re-applying removals, declaring and applying retention (archive and history), the clean-up of incomplete puts, and redaction. |
 | 5 | Connector: a directory of files (reports, exports, models). |
 | 6 | Connector: `pg_dump` of a database, read-only, streamed into the archive; the same connector archives a dump of the Archivum itself (D32); a dump is committed only when `pg_dump` exits successfully (D36). |
 | 7 | A second S3-compatible server in the test services, so that more than one implementation is tested. |
 | 8 | `mimiron doctor`: the configuration, the connections and the stores; refuses a writing credential that can delete (D35) and a consumer-database role that can write (D6); checks project isolation (K6) and the `pg_dump` client's version; probes the consumer's own bucket for the capabilities Hodir requires, and refuses one whose lifecycle rules move or expire archived objects (confirmed 2026-12-23). |
 | 9 | Docs and release-notes entry. |
+
+**The arrival time (D44)**, confirmed by the owner on 2026-12-25 as optional and never guessed. The exact DDL,
+signatures, flag and manifest format are shown to the owner and confirmed before row 2b is written.
+*Proposed*:
+
+| Item | *Proposed* |
+|---|---|
+| Meaning | When the file reached the consumer, as the consumer states it. Not when it was made, changed or archived. Ulduar stores the statement and does not check that it is true. |
+| Absent | Stored as unknown, never filled from the clock, a file's modification time or the artifact's identifier. Artifacts recorded before the change stay unknown. |
+| Value | A time with its zone, kept to the millisecond. One without a zone is refused, and so is one later than the database's clock at the put, beyond a small tolerance shown with the signatures. A rebuild does not repeat the clock check. |
+| Schema | Step 5, additive: one nullable column on the artifact table. The oldest library version that may still use an upgraded Archivum is stated in the step's header and shown with the DDL. |
+| Object manifest | Format 2, written only when a time is given; format 1 stays for the rest and is read as before. No stored manifest is rewritten. A rebuild and the clean-up of incomplete puts restore the time. The code of Phases 1 and 2 refuses format 2, and its purge leaves such a manifest behind with a warning if no registration names it, so every job sharing an archive is upgraded before the first such put. An existing archive keeps its write-once `LAYOUT.txt`, which does not list the new field. |
+| A repeated put | Under the same identifier the time counts as content: a different one, or one given only once, is refused. A recorded time is never changed or filled in later. A wrong time is corrected by a new put under a new identifier; the wrong record stays, and nothing marks it as wrong. |
+| Connectors | A connector passes a time only from a source the consumer declares; otherwise the arrival is unknown. The `pg_dump` connector never passes one. A file's modification time or a Drive timestamp is not such a source: neither proves when the file arrived. |
+| Retention | The time itself changes nothing: an object's age still counts from its registration (H31). A put that corrects a time is a new registration, so it restarts the object's age and counts as the newest of its dataset: with a rule that keeps the newest N, it can push a newer delivery out of that protection. How a wrong time is corrected is therefore settled with the signatures. |
+| Personal data | v0.1 holds none (D14), so Phase 3a has nothing to check. Phase 7 builds the refusal for a project that holds personal data, unless its sign-off allows the time (D24). The time is not redactable. The manifest's copy goes with the object; the catalog's copy stays after a purge and leaves only when the artifact's record ages out by a declared history rule. |
 
 ### Phase 3b — Mimiron: Drive and the GitHub Action
 
@@ -563,7 +611,8 @@ The owner confirmed the exact DDL of schema step 4 on 2026-12-23.
 
 Still shown to the owner at the start of each phase, before code: the exact command names, samples of the
 text and JSON output, the public signatures, the configuration keys the connectors add, the second test
-server and its image, and the Drive client's name and version range. Open questions, also settled then:
+server and its image, the Drive client's name and version range, and the details of the arrival time (D44),
+which the owner confirms before code. Open questions, also settled then:
 
 - Whether `mimiron doctor`, and later `mimiron run` and `mimiron observe`, are exceptions to M1's groups.
 - Where a dump's row counts (M3, M4) and a deletion at the source (M6) are recorded: neither the manifest nor
@@ -590,7 +639,7 @@ Sign-off: the run tables; how a run that never reported its end is represented; 
 scheme; what Thorim reads from the GitHub Actions environment; whether a consumer's own check results
 (such as data-quality checks) are stored as measurements or as their own records; how a failure to record
 is reported and told from a missed run (D33; *proposed*: a warning, a non-zero count in the output, a
-workflow annotation and a line in the job summary, and a "recording gap" that Algalon reports as such; a
+workflow annotation and a line in the job summary, and a "recording gap" that Auriaya reports as such; a
 refused schema version (D29) is reported the same way; whether unrecorded records are spooled to the
 archive store and replayed stays open); how the environment a run reports is made replaceable — v0.2's
 jobs do not run in GitHub Actions; the time a recording call may take before it gives up, and that after
@@ -601,7 +650,71 @@ and links between retries are confirmed, 2026-12-23); whether each run records t
 version (*proposed*: yes, so that a client locked out by an upgrade is visible); that no actor identity
 is recorded unless the consumer asks for it (D40).
 
-### Phase 5 — Algalon
+### Phase 4b — Algalon
+
+Everything in this phase is *proposed*, except what is marked confirmed. It is a phase of its own; Phase 4
+keeps its number. Confirmed by the owner on 2026-12-25 (D43): its place after Phase 4 and before Phase 5,
+in v0.1; the command `mimiron history export`; and that it writes a self-contained, versioned folder.
+Samples of the folder and the command's flags are still shown and confirmed before it is built.
+
+Algalon writes one project's recorded history into a self-contained, versioned folder that a program can
+read offline, without Ulduar, PostgreSQL or a credential. It is a generic export: it knows no consumer and
+changes nothing for one. It writes only that folder, never to the Archivum, the archive store or a consumer
+(D6). It does not judge, forecast or alert: verdicts are Auriaya's.
+
+| Commit | Content |
+|---|---|
+| 1 | Reading: the list calls that Phases 3a and 4 have not added (scopes, datasets, registrations, lineage edges, deletions, redactions, history-retention actions), from one consistent, read-only snapshot of the Archivum; a way to open the archive that cannot write. |
+| 2 | Export format, version 1: documented files with a format version and a checksum of every file; a fixed order and no time of export in them, so that the same recorded state gives the same record files, byte for byte; a statement of what is unknown or left out. |
+| 3 | Deliveries: every artifact with its identifier, kind, dataset, origin, size, checksum and the state of its content (archived, deleted, or no registration recorded); a repeated delivery stays a record of its own; every time under its own name, with its meaning: arrived, archived or unknown. |
+| 4 | Context: lineage; runs with their outcome, measurements, inputs and outputs; deletions, redactions and history-retention actions, so that a gap is explained; what is known of the periods in which recording was on. |
+| 5 | Content on request: the archived bytes, each verified against its checksum as it is copied. |
+| 6 | `mimiron history export`: the one command; it refuses a destination that exists. |
+| 7 | Docs, with the format's description, and release-notes entry. |
+
+What the records can give, checked against the code of Phases 1 and 2 on 2026-12-25:
+
+| Need | Today | Missing |
+|---|---|---|
+| Deliveries: identity, dataset, origin, size, checksum | Recorded. The origin is optional text and the only field of an artifact that can hold a file's name; it may be absent or redacted. A rebuild from the archive loses every origin, and the dataset unless the Archivum still holds it. | List calls |
+| Content | Readable and verified while it is archived; an object in a cold storage class cannot be read at once. | A read-only way to open the archive; deleted content cannot be exported |
+| When it was archived | The registration's time, from the database clock. For a record that a rebuild or the clean-up of incomplete puts registered, it is the time of that repair, and nothing marks the record. | A mark needs a schema change |
+| When it arrived | Not recorded yet. The time inside an artifact's identifier is the start of the put or a time the caller chose, and the two cannot be told apart, so its meaning is "unknown". | Phase 3a records it when it is supplied (D44); for everything else it stays unknown |
+| Repeated deliveries | Each put is its own record; the content is stored once per scope. A put repeated under the same identifier is one delivery. | List calls |
+| Lineage | What the consumer recorded. A rebuild from the archive alone loses it. | List calls |
+| Runs and their outcome | Not recorded. | Phase 4 |
+| Refused files | Not recorded: a refused put is raised to the caller. | A count could be a measurement of Phase 4; naming the file needs a schema change |
+| Periods in which recording was on | Only when the project and its scopes were onboarded. | List calls; Phase 4 can give evidence (a recorded run that found nothing); a declared period needs a schema change |
+| Deletions and purges | Recorded with checksum, size, cause and times. | List calls |
+| Redactions | Recorded with the field and the reason, never the value. | List calls |
+| History that aged out | The rule, the cutoff and the number of rows removed. | List calls; the removed records cannot be named |
+
+Place, after Phase 4 and before Phase 5: confirmed by the owner on 2026-12-25 (D43). For: runs and the
+evidence of recording exist by then, so the first format holds them. Against: monitoring and the v0.1.0
+release wait for one more phase. The alternatives not taken: before Phase 4, possible with Freya and Hodir
+alone, but a second format version follows as soon as runs exist; or after v0.1.0, which delays nothing and
+leaves readers of the history waiting.
+
+Sign-off, each with its proposal. A schema change confirmed here gets a commit of its own before the first row
+above:
+
+| Item | *Proposed* |
+|---|---|
+| Command | Confirmed 2026-12-25 (D43): `mimiron history export`. Still open: its flags, shown and confirmed before it is built. |
+| Format | Confirmed 2026-12-25 (D43): a self-contained, versioned folder. Still open: its files, layout and versioning policy, shown with a sample and confirmed before it is built. |
+| Arrival time: may a put carry one, supplied by the caller or a connector? | Confirmed 2026-12-25 (D44): optional and never guessed; built in Phase 3a, where its details are. |
+| Repaired records | A record registered by a rebuild or a clean-up is marked as such (schema change). |
+| Refused files | Counted as a measurement of the run (Phase 4), not named. |
+| Periods of recording | Stated only from recorded evidence, otherwise "unknown": "nothing arrived" is never claimed for a time when nobody may have been recording. |
+| Snapshot | One transaction that sees one state, with a time limit of its own; today's connection contract gives each statement a new view and ends a transaction after 60 seconds by default. |
+| Content that cannot be read | Deleted while the export runs: the export fails and leaves no folder that looks complete. In a cold storage class, missing or damaged: listed as not exported, with the reason. |
+| Credentials | A database role and a store credential that can only read. Today's recording role can also insert, so the role needs a schema step. |
+| Verification results | Left out: they change with every check. |
+| Copies outside the vault | An export is not reached by Ulduar's retention, redaction and purge: a value removed later stays in an earlier export. The docs and the export itself say so. |
+| Sensitive values | Origins and dataset names are exported as recorded and may be sensitive. The export never writes the credentials it runs with; a secret that a consumer recorded in an origin, a name or a file is exported as recorded, unless it was redacted or purged first. |
+| Personal-data classes | Left out, and named as left out, until the v0.2 rules say otherwise. |
+
+### Phase 5 — Auriaya
 
 | Commit | Content |
 |---|---|
@@ -661,7 +774,7 @@ copies separable where the consumer declares a tenant, every copy under a declar
 deletion recorded. An operations platform is the first such consumer, not the design target. v0.1 stays
 as approved, with no personal data (D14).
 
-Everything in this section that does not restate an owner decision (D15–D42) is *proposed*: the starting
+Everything in this section that does not restate an owner decision (D15–D44) is *proposed*: the starting
 position, to be confirmed by the owner in the review of the pull request that added this section or at a
 phase's sign-off. A confirmed item loses its *proposed* mark and is recorded, dated; a confirmed scope
 rule takes a D number and moves to the permanent section. A merge alone confirms none of them. No v0.2
@@ -672,8 +785,9 @@ code is built yet.
 They restate the consumers' constraints, which are decided (D23). What a rule adds beyond them is marked
 *proposed* and is confirmed by the owner at the phase sign-off that names it. D1–D13 bind this release,
 D13 with its note of 2026-11-23 (D20); where the reading of another rule is open (D6 in Phase 7, D2 in
-Phase 11), that phase's sign-off says so. D27–D42 bind it too: the incomplete-put rule (D38) and a
-purge (D39) are recorded deletions beside the declared retention of P5 and P6.
+Phase 11), that phase's sign-off says so. D27–D42 bind it too, and D43–D44 as far as they are confirmed:
+the incomplete-put rule (D38) and a purge (D39) are recorded deletions beside the declared retention of
+P5 and P6; D44's limit for personal data is *proposed*.
 
 - **Ciphertext only (P1).** A dump is encrypted on the database host before it leaves (in the consumers'
   plans, with one recipient key per database). Ulduar handles ciphertext only for dumps: it receives,
@@ -689,7 +803,7 @@ purge (D39) are recorded deletions beside the declared retention of P5 and P6.
   erasure ledger) after every path that brings back older data, an archive restore verification
   included, before the restored data is used for anything. Ulduar never applies erasure to a consumer's
   data and never needs to read plaintext to honour it. *Proposed*: the consumer reports the outcome of
-  an in-realm restore check, Thorim records it and Algalon judges its age; Algalon's restore drill
+  an in-realm restore check, Thorim records it and Auriaya judges its age; Auriaya's restore drill
   (restoring the newest dump into a scratch database) does not run on a personal-data class.
 - **Per-realm archive, metadata-only Archivum (P3).** A realm's archived objects live in that realm's own
   backup project, under its own storage credential; the Archivum lives in the consumer's management realm
@@ -751,7 +865,8 @@ how an opaque tenant identifier is handled if the consumer's counsel treats it a
 Ulduar catalogs or ignores the small integrity records an application writes to the export location a
 realm offers in its backup project, for example an audit chain head (*proposed*: catalogs them by
 identifier, size and the checksum the application supplies, never reading them); where the Archivum's own
-dump (D32) is stored when the archive is per realm (D19).
+dump (D32) is stored when the archive is per realm (D19); whether a project that holds personal data may
+store an arrival time (D44, D24).
 
 ### Phase 8 — Ciphertext and separation
 
@@ -811,7 +926,7 @@ Sign-off: the fields of an operations run; the contract by which a realm reports
 the new expectations and their names (*proposed*: every threshold is declared by the consumer); how
 the consumer's console reads verdicts (*proposed*: the library or the machine-readable CLI output — the
 web view and HTTP API stay under Later); the notifier for a realm's failing expectation; whether
-Algalon's restore drill is switched off for a personal-data class (P2); whether a reported high-water
+Auriaya's restore drill is switched off for a personal-data class (P2); whether a reported high-water
 mark may be judged for a personal-data class (D41, D24).
 
 ### Phase 11 — Personal-data adoption and release

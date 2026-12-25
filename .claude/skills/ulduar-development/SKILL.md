@@ -2,7 +2,7 @@
 name: ulduar-development
 description: >-
   Development guide for the Project Ulduar repository (a vault and observatory for data
-  projects: Freya catalog and lineage, Hodir cold archive, Thorim run ledger, Algalon
+  projects: Freya catalog and lineage, Hodir cold archive, Thorim run ledger, Auriaya
   monitoring, Mimiron CLI and connectors). Use for ANY code, SQL, workflow, test or doc
   change anywhere in this repository, even when conventions are not mentioned, and for
   running a roadmap phase. It routes each task to its single authoritative file.
