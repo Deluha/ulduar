@@ -153,7 +153,7 @@ edges between artifacts and datasets, with ancestors and descendants queries.
   the package's exception, worded `<Operation> <object> failed: <the server's message>`, and a package error
   passes through. A bad argument is a `ValueError` naming it, raised before any SQL.
 - `Catalog.transaction(what, work, *, event_ats=())` is the hook through which Ulduar's other components (Hodir
-  now, Thorim and Algalon later) record on the job's one connection: it runs `work(conn)` in one transaction with
+  now, Thorim and Auriaya later) record on the job's one connection: it runs `work(conn)` in one transaction with
   the session's time limits and returns its result; a driver error is raised as the package's exception, worded
   `<what> failed: ...`, and a package error or any other exception from `work` rolls the transaction back and passes
   through. With *event_ats*, the times of the partitioned rows `work` writes, a missing month is made and `work`

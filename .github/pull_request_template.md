@@ -28,4 +28,4 @@
 
 ## Ask-first items touched
 
-<!-- CLAUDE.md "Ask first": Archivum schema, object layout and checksum, public API and CLI, archive deletion and retention defaults, Algalon thresholds and check relaxations, runtime dependencies, PostgreSQL versions, connecting to anything but the local test services, the guidance machinery and CI. Which, and where the owner confirmed it; "none touched" otherwise. -->
+<!-- CLAUDE.md "Ask first": Archivum schema, object layout and checksum, public API and CLI, archive deletion and retention defaults, Auriaya thresholds and check relaxations, runtime dependencies, PostgreSQL versions, connecting to anything but the local test services, the guidance machinery and CI. Which, and where the owner confirmed it; "none touched" otherwise. -->

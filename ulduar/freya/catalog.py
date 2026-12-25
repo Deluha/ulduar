@@ -125,7 +125,7 @@ class Catalog:
     ) -> Result:
         """Run *work* in one transaction on this session's connection and return what it returns.
 
-        The hook through which Ulduar's other components (Hodir now, Thorim and Algalon later) record on the
+        The hook through which Ulduar's other components (Hodir now, Thorim and Auriaya later) record on the
         job's one connection (H23): the transaction carries the session's time limits, and a driver error is
         raised as the package's exception, worded `<what> failed: ...`. With *event_ats*, the times of the
         partitioned rows *work* writes, a month without a partition is created and *work* runs again (at most

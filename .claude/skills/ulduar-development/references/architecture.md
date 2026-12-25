@@ -24,7 +24,7 @@ code, docs and messages use them consistently.
 | Hodir | Keeper of winter | Cold archive: immutable, content-addressed storage; retention; integrity and restore verification | `hodir` | 2 |
 | Mimiron | The tinkerer | The `mimiron` CLI (the only command-line entry), the connectors and the GitHub Action | `mimiron` | 3a, 3b |
 | Thorim | Keeper of storms, master of the Arena | Run ledger: every run with status, timings, measurements, inputs and outputs | `thorim` | 4 |
-| Algalon | The Observer | Monitoring: judges freshness, missed runs, volume drift, backup age and integrity; verdicts and alerts | `algalon` | 5 |
+| Auriaya | The watcher who patrols the halls with her sentries | Monitoring: judges freshness, missed runs, volume drift, backup age and integrity; verdicts and alerts | `auriaya` | 5 |
 
 A component exists in the package only from its phase on (`ROADMAP.md`); until then nothing imports it
 and no doc describes behaviour that is not built.

@@ -1,7 +1,7 @@
 # Project Ulduar — Development Guide
 
 A generic Python library and CLI that gives a data project a vault and someone watching it: a catalog and lineage
-(Freya, its database the Archivum), a cold archive (Hodir), a run ledger (Thorim), monitoring (Algalon) and the
+(Freya, its database the Archivum), a cold archive (Hodir), a run ledger (Thorim), monitoring (Auriaya) and the
 `mimiron` CLI with its connectors (Mimiron). Every fact lives in one file: this one holds the contract, rules and
 ask-first gates; the skill (`.claude/skills/ulduar-development/SKILL.md`, read it first) routes each task to its
 authoritative file. Planned scope: `ROADMAP.md`. `references/` paths are under `.claude/skills/ulduar-development/`.
@@ -68,7 +68,7 @@ guess corrupts a consumer's vault, its recorded history or its integration:
 - The Archivum schema; the archive's object layout and checksum definition.
 - Public API and CLI surface: signatures, commands, flags, output layout, exit codes, the configuration format.
 - Any deletion from the archive and every retention default.
-- Algalon's default thresholds; any relaxation of a check, guard or threshold.
+- Auriaya's default thresholds; any relaxation of a check, guard or threshold.
 - Adding a runtime dependency; the supported PostgreSQL versions; the licence; the scope rules of `ROADMAP.md`.
 - Connecting any test, workflow or session to a system other than the local test services.
 - The guidance machinery and CI: `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/`, `.claude/hooks/`,
