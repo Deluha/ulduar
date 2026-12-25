@@ -19,8 +19,8 @@ roadmap phase.
 | **Hodir** | Cold archive, retention, integrity and restore verification | 2 |
 | **Mimiron** | The `mimiron` CLI, connectors and the GitHub Action | 3a, 3b |
 | **Thorim** | Run ledger | 4 |
-| **Algalon** | History export: a project's recorded history as files another program can read (*proposed*) | 4b |
-| **Auriaya** | Monitoring: verdicts and alerts (name *proposed*) | 5 |
+| **Algalon** | History export: a project's recorded history as files another program can read (planned, not built) | 4b |
+| **Auriaya** | Monitoring: verdicts and alerts | 5 |
 
 The name is a homage. Project Ulduar is not affiliated with, endorsed by or sponsored by Blizzard
 Entertainment; Warcraft is a trademark of Blizzard Entertainment, Inc.
