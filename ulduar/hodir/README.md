@@ -83,7 +83,8 @@ A manifest's `kind` must be one of the artifact kinds.
   still creates the empty directories of the prefix when it opens. An `Archive` is made only by `open_archive`;
   `Archive.project` and `Archive.scope` are the catalog's. One `Archive` serves one thread; a thread opens its own.
 - `put_file(path, kind, *, dataset=None, origin=None, scope=None, retention_class=None, record_id=None) -> Artifact`
-  validates before any storage I/O (`ValueError`: the kind, the origin, the scope and the retention class as names, a
+  validates before any storage I/O (`ValueError`: the kind, the origin (its length; valid UTF-8 without a NUL
+  character), the scope and the retention class as names, a
   `record_id` that is not a UUIDv7, a source that is not a regular file or is a symbolic link; `UnknownRecordError`:
   a scope the project lacks, `Scope <scope> is not onboarded for project <name>`, one catalog read before anything is
   hashed or stored; `ValueError` too, after that read and before anything is stored, for a `record_id` whose time is

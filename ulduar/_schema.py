@@ -65,13 +65,26 @@ def lookup_project_id(tx: Connection, project: str) -> UUID:
     return project_id
 
 
+def check_encodable(argument: str, value: str) -> None:
+    """`ValueError` when *value* holds what PostgreSQL text cannot (a NUL or a lone surrogate); never quotes it."""
+    if not isinstance(value, str):  # another type is not this check's to refuse
+        return
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"The {argument} is not valid UTF-8 text") from None
+    if "\0" in value:
+        raise ValueError(f"The {argument} must not hold a NUL character")
+
+
 def check_text(argument: str, value: str | None, limit: int, *, required: bool = True) -> None:
-    """*value* is a string of 1 to *limit* characters (or None when not *required*); the message names the length."""
+    """*value* is a string of 1 to *limit* characters that `check_encodable` passes (or None when not *required*)."""
     if value is None and not required:
         return
     if not isinstance(value, str) or not 1 <= len(value) <= limit:
         found = f"{len(value)} characters" if isinstance(value, str) else f"a {type(value).__name__}"
         raise ValueError(f"The {argument} must be a string of 1 to {limit} characters, got {found}")
+    check_encodable(argument, value)
 
 
 def check_kind(kind: str) -> None:
@@ -107,5 +120,5 @@ def check_checksum(checksum: bytes) -> None:
 
 
 def check_origin(origin: str | None) -> None:
-    """`ValueError` unless *origin* is None or a string of 1 to `ORIGIN_MAX` characters."""
+    """`ValueError` unless *origin* is None or a string of 1 to `ORIGIN_MAX` characters that PostgreSQL can hold."""
     check_text("origin", origin, ORIGIN_MAX, required=False)

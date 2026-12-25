@@ -432,6 +432,8 @@ def test_a_registration_with_another_class_is_refused_by_the_registration_insert
         ({"retention_class": "a/b"}, "retention class"),
         ({"record_id": uuid.uuid4()}, "version 7"),
         ({"origin": ""}, "origin"),
+        ({"origin": "a\0b.csv"}, "origin must not hold a NUL"),
+        ({"origin": "bad\udcff.csv"}, "origin is not valid UTF-8"),
     ],
 )
 def test_a_bad_argument_is_refused_before_anything_is_stored(

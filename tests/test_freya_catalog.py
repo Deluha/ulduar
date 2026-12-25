@@ -138,6 +138,9 @@ def test_a_missing_dataset_or_scope_is_unknown(archivum: Archivum, tmp_path: Pat
         with pytest.raises(UnknownRecordError):
             catalog.register_dataset("warehouse", "orders", scope="nowhere")
         catalog.register_dataset("warehouse", "orders")  # the session survives a refused call
+        for name in ("", "x" * 501, None):  # a lookup refuses no length and no None: there is no such record
+            with pytest.raises(UnknownRecordError):
+                catalog.get_dataset("warehouse", name)  # type: ignore[arg-type]
 
 
 # --- artifacts ---
@@ -168,6 +171,13 @@ def test_an_artifact_round_trips_and_is_found_by_checksum_kind_and_dataset(archi
         assert catalog.find_artifacts(checksum=CHECKSUM, kind="raw_file", dataset=dataset) == [raw]
         assert catalog.find_artifacts(kind="model") == []
         assert catalog.find_artifacts(scope="nowhere") == []
+
+
+def test_an_origin_with_unusual_characters_is_stored_unchanged(archivum: Archivum, tmp_path: Path) -> None:
+    origin = "in/line one\nline two\t'quoted' \u00e9\u540d \U0001f600.csv"
+    with open_catalog(onboarded(archivum, tmp_path)) as catalog:
+        artifact = catalog.register_artifact("raw_file", CHECKSUM, 1, origin=origin)
+        assert catalog.get_artifact(artifact.artifact_id).origin == origin
 
 
 def test_a_retry_with_the_same_id_and_content_returns_the_recorded_artifact(archivum: Archivum, tmp_path: Path) -> None:
@@ -272,6 +282,8 @@ def test_a_missing_artifact_is_unknown(archivum: Archivum, tmp_path: Path) -> No
         ({"size": 1.5}, "1.5"),
         ({"origin": ""}, "origin.*0 characters"),
         ({"origin": "x" * 1001}, "origin.*1001 characters"),
+        ({"origin": "a\0b.csv"}, "origin must not hold a NUL"),
+        ({"origin": "bad\udcff.csv"}, "origin is not valid UTF-8"),
         ({"record_id": uuid.UUID(int=0)}, "not a version 7 UUID"),
         ({"record_id": uuid.uuid4()}, "not a version 7 UUID"),
         ({"scope": "Not A Scope"}, "'Not A Scope'"),
@@ -295,6 +307,10 @@ def test_register_artifact_refuses_bad_arguments(
         ("x" * 201, "n", None, "namespace.*201 characters"),
         ("ns", "", None, "name.*0 characters"),
         ("ns", "x" * 501, None, "name.*501 characters"),
+        ("a\0b", "n", None, "namespace must not hold a NUL"),
+        ("bad\udcff", "n", None, "namespace is not valid UTF-8"),
+        ("ns", "a\0b", None, "name must not hold a NUL"),
+        ("ns", "bad\udcff", None, "name is not valid UTF-8"),
         ("ns", "n", "UPPER", "'UPPER'"),
     ],
 )
@@ -304,6 +320,24 @@ def test_register_dataset_refuses_bad_arguments(
     with open_catalog(onboarded(archivum, tmp_path)) as catalog:
         with pytest.raises(ValueError, match=message):
             catalog.register_dataset(namespace, name, scope=scope)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "message"),
+    [
+        ("a\0b", "n", "namespace must not hold a NUL character"),
+        ("bad\udcff", "n", "namespace is not valid UTF-8 text"),
+        ("ns", "a\0b", "name must not hold a NUL character"),
+        ("ns", "bad\udcff", "name is not valid UTF-8 text"),
+    ],
+)
+def test_get_dataset_refuses_text_the_database_cannot_hold(
+    archivum: Archivum, tmp_path: Path, namespace: str, name: str, message: str
+) -> None:
+    with open_catalog(onboarded(archivum, tmp_path)) as catalog:
+        with pytest.raises(ValueError, match=f"^The {message}$") as refused:  # the whole message: no value quoted
+            catalog.get_dataset(namespace, name)
+        assert type(refused.value) is ValueError  # not the UnicodeEncodeError of the driver
 
 
 def test_find_artifacts_refuses_bad_filters(archivum: Archivum, tmp_path: Path) -> None:
