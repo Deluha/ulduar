@@ -21,7 +21,7 @@ class ArchivumUnavailable(UlduarError):
 
 
 class SchemaVersionError(UlduarError):
-    """The Archivum is not installed, or its schema or server version does not fit this library."""
+    """The Archivum is not installed, or its schema, server version or database encoding is not supported."""
 
 
 class LedgerError(UlduarError):

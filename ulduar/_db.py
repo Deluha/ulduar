@@ -33,6 +33,8 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 SECURE_SSLMODES = {"verify-full", "verify-ca"}
 SUPPORTED_SERVER_MAJOR = 18
 APPLICATION_NAME = "ulduar"
+# The one encoding, of the connection and of the database: any other cannot hold every name a record may carry.
+ENCODING = "UTF8"
 # SQLSTATEs the library raises itself (step 1): a lineage cycle, a node outside the project. UL003 (a lineage
 # edge outside READ COMMITTED) has no exception of its own: it surfaces as a plain `UlduarError`.
 SQLSTATE_LINEAGE_CYCLE = "UL001"
@@ -103,7 +105,11 @@ def _first_host(info: Mapping[str, Any]) -> str:
 
 
 def open_connection(variable: str, settings: ArchivumSettings) -> psycopg.Connection[TupleRow]:
-    """Open a connection with the DSN in environment variable *variable*, after the transport and server checks."""
+    """Open a connection with the DSN in environment variable *variable*, after the transport and server checks.
+
+    The connection is UTF-8 whatever the DSN, `PGCLIENTENCODING` or a role or database default says, and a
+    database of another encoding is refused.
+    """
     dsn = read_dsn(variable)
     check_transport(dsn, variable)
     host = _first_host(_parse(dsn, variable))
@@ -114,6 +120,7 @@ def open_connection(variable: str, settings: ArchivumSettings) -> psycopg.Connec
             prepare_threshold=None,
             autocommit=False,
             application_name=APPLICATION_NAME,
+            client_encoding=ENCODING,
         )
     except psycopg.Error as e:
         raise ArchivumUnavailable(f"Connecting to the Archivum failed: {host}") from e
@@ -124,6 +131,13 @@ def open_connection(variable: str, settings: ArchivumSettings) -> psycopg.Connec
         conn.close()
         raise SchemaVersionError(
             f"PostgreSQL {major} is not supported — the Archivum needs PostgreSQL {SUPPORTED_SERVER_MAJOR}"
+        )
+    encoding = conn.info.parameter_status("server_encoding")
+    if encoding != ENCODING:
+        conn.close()
+        raise SchemaVersionError(
+            f"Database encoding {encoding} is not supported — "
+            f"the Archivum needs a database created with ENCODING '{ENCODING}'"
         )
     return conn
 

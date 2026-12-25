@@ -328,6 +328,15 @@ def test_check_schema_refuses_a_database_that_is_not_installed(archivum: Archivu
         schema_status(config)
 
 
+def test_install_on_a_database_that_is_not_utf8_is_refused_and_creates_nothing(
+    archivum: Archivum, tmp_path: Path
+) -> None:
+    archivum.recreate_database("LATIN1")
+    with pytest.raises(SchemaVersionError, match="Database encoding LATIN1"):
+        install(archivum.config(tmp_path))
+    assert count(archivum, "SELECT count(*) FROM pg_namespace WHERE nspname = 'ulduar'") == 0
+
+
 def test_a_recorded_minimum_library_above_this_library_is_refused(archivum: Archivum, installed: Config) -> None:
     with archivum.superuser() as su:
         su.execute("UPDATE ulduar.schema_ledger SET min_library_version = '99.0.0' WHERE step = 1")

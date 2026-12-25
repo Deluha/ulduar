@@ -36,7 +36,9 @@ stores, reads, verifies, reconciles and rebuilds, and deletes by retention, clea
   or `verify-ca` (reading what libpq falls back to when the string leaves it out: `PGHOST`, `PGHOSTADDR`,
   `PGSSLMODE`; a connection service, in the string or through `PGSERVICE` / `PGSERVICEFILE`, is refused), opens
   one connection (no pool, no prepared statements) pinned to READ COMMITTED whatever the role or database
-  defaults to (the lineage cycle guard relies on it), and refuses a server that is not PostgreSQL 18.
+  defaults to (the lineage cycle guard relies on it), and refuses a server that is not PostgreSQL 18. The
+  connection is UTF-8 whatever the string, `PGCLIENTENCODING` or a role or database default says, and a database
+  whose encoding is not UTF-8 (`SQL_ASCII` included) is refused.
   `_db.transaction` wraps one transaction and sets `statement_timeout`, `lock_timeout` and `transaction_timeout`
   for it alone (`set_config(..., true)`), so the limits survive a connection pooler.
   `_db.translate` turns a driver error into a package exception by SQLSTATE; `_db.translated(what)` does it for
@@ -78,8 +80,8 @@ stores, reads, verifies, reconciles and rebuilds, and deletes by retention, clea
   `check_name(value, what) -> str` (the name check; raises `ValueError`).
 - `ulduar.errors`: `UlduarError`; `ConfigurationError`; `ArchivumUnavailable` (no connection, a timeout, the
   call budget, a lost connection, a deadlock (40P01) or a serialization failure (40001)); `SchemaVersionError`
-  (not installed, schema too new or too old, unsupported server); `LedgerError` (changed step, breaking step without
-  its flag, ledger lock); `UnknownRecordError`; `LineageCycleError`; `IsolationError` (refused by row-level security
+  (not installed, schema too new or too old, unsupported server or database encoding); `LedgerError` (changed step,
+  breaking step without its flag, ledger lock); `UnknownRecordError`; `LineageCycleError`; `IsolationError` (refused by row-level security
   or privileges); `ArchiveUnavailable` (the archive store is unreachable, timed out or refused the credential);
   `IntegrityError` (an archived object does not match its checksum or size, or is missing or unreadable);
   `ArchiveFormatError` (the store's format marker is foreign, of an unknown version or missing where the store must
@@ -103,8 +105,8 @@ stores, reads, verifies, reconciles and rebuilds, and deletes by retention, clea
 - PostgreSQL 18, reachable from every job that records, with enough connection slots: a job holds at most
   one connection.
 - TLS for a non-loopback host, with certificate verification (`sslmode=verify-full` or `verify-ca`).
-- A database of its own, with a ledger login role, which owns the database and so
-  the schema `ulduar`, and needs `CREATEROLE` (step 1 creates the group role `ulduar_recorder`), and one
+- A database of its own, created with `ENCODING 'UTF8'`, with a ledger login role, which owns the database
+  and so the schema `ulduar`, and needs `CREATEROLE` (step 1 creates the group role `ulduar_recorder`), and one
   recording login role per project, created by the consumer. The recording roles hold `SELECT` and
   `INSERT` only (`freya/README.md`).
 - The group role `ulduar_recorder` is cluster-wide, shared by every database of the server. For a second
