@@ -268,7 +268,7 @@ D27–D32 and D35–D40 shape the Archivum schema and the object layout from the
 | 0 — Development process | v0.1 | Merged | |
 | 1 — Freya | v0.1 | Merged | |
 | 2 — Hodir | v0.1 | Merged | [Deluha/ulduar#9](https://github.com/Deluha/ulduar/pull/9) |
-| Hardening of Phases 1 and 2 | v0.1 | In review | [Deluha/ulduar#16](https://github.com/Deluha/ulduar/pull/16) |
+| Hardening of Phases 1 and 2 | v0.1 | Merged | [Deluha/ulduar#16](https://github.com/Deluha/ulduar/pull/16) |
 | 3a — Mimiron: the CLI and the first connectors | v0.1 | Not started | |
 | 3b — Mimiron: Drive and the GitHub Action | v0.1 | Not started | |
 | 4 — Thorim | v0.1 | Not started | |
