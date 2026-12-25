@@ -24,6 +24,7 @@ from ulduar._schema import (
     NAMESPACE_MAX,
     Connection,
     check_checksum,
+    check_encodable,
     check_kind,
     check_origin,
     check_text,
@@ -156,7 +157,12 @@ class Catalog:
             return Dataset(*row)
 
     def get_dataset(self, namespace: str, name: str, *, scope: str | None = None) -> Dataset:
-        """The registered dataset *namespace*/*name*; `UnknownRecordError` when there is none."""
+        """The registered dataset *namespace*/*name*; `UnknownRecordError` when there is none.
+
+        `ValueError` for a namespace or name that PostgreSQL text cannot hold (`check_encodable`).
+        """
+        check_encodable("namespace", namespace)
+        check_encodable("name", name)
         scope = self._scope(scope)
         with self._transaction(f"Reading dataset {namespace}/{name}") as tx:
             row = tx.execute(_SELECT_DATASET, (self.project.project_id, scope, namespace, name)).fetchone()

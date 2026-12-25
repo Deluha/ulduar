@@ -36,6 +36,8 @@ The cold archive (`ulduar/hodir/README.md`):
   `open_archive` on such a store while the project has registrations, raise `ArchiveFormatError`.
 - A put refuses a `record_id` more than 15 years back or 2 ahead before it stores anything; an unreadable endpoint or
   proxy URL is refused without quoting it.
+- An origin, dataset namespace or dataset name holding a NUL character or a lone surrogate (not valid UTF-8) is a
+  `ValueError` before any SQL, and in a put before any storage I/O.
 - `verify` checks an object it finds absent again under its lock before reporting it missing.
 - Onboarding refuses a login role that project isolation does not bind; one failing history rule, one over the call
   budget included, does not stop the others.

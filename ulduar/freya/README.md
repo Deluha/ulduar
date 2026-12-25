@@ -16,7 +16,7 @@ edges between artifacts and datasets, with ancestors and descendants queries.
 | `__init__.py` | The facade: re-exports the public surface listed under Interfaces & contracts |
 | `ledger.py` | `load_steps`, `install`, `check_schema`, `schema_status`, `library_release`, `open_ledger_connection`, the bootstrap, `LEDGER_LOCK_KEY` |
 | `_records.py` | Private, below the catalog and lineage modules: their records (`Project`, `NodeRef`, `Dataset`, `Artifact`, `LineageEdge`, `LineageNode`) and `insert_with_partition_retry`; the history records (`RetentionRule`, `RetentionResult`, `Redaction`, `RetentionAction`, `ReapplyResult`) sit in `history.py`. The schema's names, vocabularies and validators are `ulduar/_schema.py`'s, shared with Hodir |
-| `catalog.py` | `open_catalog` and `Catalog` (with `transaction`, the hook the other components record through); the argument checks it makes are `ulduar._schema`'s (`check_kind`, `check_origin`, `check_checksum`), which Hodir reuses to validate a put before it stores anything |
+| `catalog.py` | `open_catalog` and `Catalog` (with `transaction`, the hook the other components record through); the argument checks it makes are `ulduar._schema`'s (`check_text`, `check_encodable`, and `check_kind`, `check_origin`, `check_checksum`; Hodir reuses `check_kind` and `check_origin` to validate a put before it stores anything) |
 | `lineage.py` | The edge insert and the ancestor and descendant walks, as functions of `(conn, settings, project, …)` that `Catalog` calls with its own |
 | `history.py` | Ledger-role calls: `onboard_project`, `declare_history_retention`, `apply_history_retention`, `redact`, `reapply_removals`, and the history records; the only code that issues `UPDATE` or `DELETE` against history |
 | `steps/0001_catalog.sql` | Step 1: roles, tables, functions, triggers, partitions, row-level security and grants |
@@ -292,7 +292,8 @@ ends with the transaction).
   - `transaction(what, work: Callable[[Connection], R], *, event_ats=()) -> R`: see the catalog session.
   - `get_artifact(artifact_id) -> Artifact` (`UnknownRecordError`); `find_artifacts(*, checksum=None,
     kind=None, dataset=None, scope=None) -> list[Artifact]`, ordered by `event_at, artifact_id`.
-  - `namespace` 1 to 200 and `name` 1 to 500 characters; `scope` matches `NAME_PATTERN`.
+  - `namespace` 1 to 200 and `name` 1 to 500 characters; `scope` matches `NAME_PATTERN`. `origin`, `namespace` and
+    `name` are valid UTF-8 without a NUL character, else `ValueError` before any SQL (`get_dataset` too).
   - `add_lineage(child, parents, *, run_id=None, record_ids=None) -> list[LineageEdge]`;
     `ancestors(node, *, max_depth=None)` and `descendants(node, *, max_depth=None) -> list[LineageNode]`.
 - Records (frozen): `LineageEdge(edge_id, child, parent, run_id, event_at, recorded_at)`; `LineageNode(ref,
