@@ -7,7 +7,8 @@ catalog, the lineage, the run ledger or the verdict history. Rules: R5 and R7
 
 ## Preconditions
 
-- ⚑ The Archivum schema is ask-first: the owner confirms the exact DDL before code is written.
+- ⚑ The Archivum schema is ask-first: the owner confirms the exact DDL before code is written. The question cites R7
+  (a new ledger step, step 2 below).
 - The change is additive wherever possible. A consumer's existing Archivum must stay readable after the
   upgrade; a change that cannot keep that promise stops here and goes to the owner.
 
