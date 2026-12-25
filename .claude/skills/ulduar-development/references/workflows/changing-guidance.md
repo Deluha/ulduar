@@ -50,8 +50,7 @@ Run `references/qa-and-ci.md#verify`, then the task-specific checks below.
 ## ⚑ Ask first
 
 - The hard rules and the ask-first list of `CLAUDE.md`.
-- Any budget constant of the checker. A request to raise a budget is not itself the confirmation: state the cost and
-  the alternative (tighten or move text), then ask whether to raise it.
+- Any budget constant of the checker; the alternative to name is to tighten or move text.
 - Agent tiers: the frontmatter `model` and `effort` of any agent; the tool list of any agent.
 - `.claude/settings.json` permissions and hooks; the session-start hook's opt-out.
 - `.github/workflows/`, `.pre-commit-config.yaml`, `.gitleaks.toml`: any relaxation of a guard, an allowlist
