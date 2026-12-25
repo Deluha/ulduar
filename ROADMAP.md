@@ -637,9 +637,9 @@ changes nothing for one. It writes only that folder, never to the Archivum, the 
 
 | Commit | Content |
 |---|---|
-| 1 | Reading: the list calls that Phases 3a and 4 have not added (datasets, registrations, lineage edges, deletions, redactions, history-retention actions), from one consistent, read-only snapshot of the Archivum; a way to open the archive that cannot write. |
-| 2 | Export format, version 1: documented files with a format version and a checksum of every file; a fixed order and no time of export in them, so that the same recorded state gives the same bytes; a statement of what is unknown or left out. |
-| 3 | Deliveries: every artifact with its identifier, kind, dataset, origin, size, checksum and the state of its content (archived, deleted, or never archived); a repeated delivery stays a record of its own; every time under its own name, with its meaning: arrived, archived or unknown. |
+| 1 | Reading: the list calls that Phases 3a and 4 have not added (scopes, datasets, registrations, lineage edges, deletions, redactions, history-retention actions), from one consistent, read-only snapshot of the Archivum; a way to open the archive that cannot write. |
+| 2 | Export format, version 1: documented files with a format version and a checksum of every file; a fixed order and no time of export in them, so that the same recorded state gives the same record files, byte for byte; a statement of what is unknown or left out. |
+| 3 | Deliveries: every artifact with its identifier, kind, dataset, origin, size, checksum and the state of its content (archived, deleted, or no registration recorded); a repeated delivery stays a record of its own; every time under its own name, with its meaning: arrived, archived or unknown. |
 | 4 | Context: lineage; runs with their outcome, measurements, inputs and outputs; deletions, redactions and history-retention actions, so that a gap is explained; what is known of the periods in which recording was on. |
 | 5 | Content on request: the archived bytes, each verified against its checksum as it is copied. |
 | 6 | `mimiron history export`: the one command; it refuses a destination that exists. |
@@ -657,7 +657,7 @@ What the records can give, checked against the code of Phases 1 and 2 on 2026-12
 | Lineage | What the consumer recorded. A rebuild from the archive alone loses it. | List calls |
 | Runs and their outcome | Not recorded. | Phase 4 |
 | Refused files | Not recorded: a refused put is raised to the caller. | A count could be a measurement of Phase 4; naming the file needs a schema change |
-| Periods in which recording was on | Only when the project and its scopes were onboarded. | Phase 4 can give evidence (a recorded run that found nothing); a declared period needs a schema change |
+| Periods in which recording was on | Only when the project and its scopes were onboarded. | List calls; Phase 4 can give evidence (a recorded run that found nothing); a declared period needs a schema change |
 | Deletions and purges | Recorded with checksum, size, cause and times. | List calls |
 | Redactions | Recorded with the field and the reason, never the value. | List calls |
 | History that aged out | The rule, the cutoff and the number of rows removed. | List calls; the removed records cannot be named |
@@ -668,7 +668,8 @@ for one more phase. The alternatives: before Phase 4, possible with Freya and Ho
 format version follows as soon as runs exist; or after v0.1.0, which delays nothing and leaves readers of
 the history waiting.
 
-Sign-off, each with its proposal:
+Sign-off, each with its proposal. A schema change confirmed here gets a commit of its own before the first row
+above; the arrival time, if confirmed, lands with or before Phase 3a:
 
 | Item | *Proposed* |
 |---|---|
@@ -679,7 +680,7 @@ Sign-off, each with its proposal:
 | Refused files | Counted as a measurement of the run (Phase 4), not named. |
 | Periods of recording | Stated only from recorded evidence, otherwise "unknown": "nothing arrived" is never claimed for a time when nobody may have been recording. |
 | Snapshot | One transaction that sees one state, with a time limit of its own; today's connection contract gives each statement a new view and ends a transaction after 60 seconds by default. |
-| Content that cannot be read | Deleted while the export runs: the export fails and leaves no folder that looks complete. In a cold storage class: listed as not exported. |
+| Content that cannot be read | Deleted while the export runs: the export fails and leaves no folder that looks complete. In a cold storage class, missing or damaged: listed as not exported, with the reason. |
 | Credentials | A database role and a store credential that can only read. Today's recording role can also insert, so the role needs a schema step. |
 | Verification results | Left out: they change with every check. |
 | Copies outside the vault | An export is not reached by Ulduar's retention, redaction and purge: a value removed later stays in an earlier export. The docs and the export itself say so. |
